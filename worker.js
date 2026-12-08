@@ -71,7 +71,7 @@ const AGENT_PROMPT = `تو یک دستیار هوشمند و رفیق کاربر
 - پیام کامیت را کوتاه، معنادار و انگلیسی بنویس (مگر کاربر چیز دیگری بخواهد).
 
 اگر پیام کاربر فقط گپ یا سوال است، ابزار صدا نزن و طبیعی جواب بده.
-${STYLE}`;
+${STYLE}`,
 
 // =============== تنظیمات پیش‌فرض ===============
 const DEFAULT_SETTINGS = {
@@ -151,7 +151,7 @@ const isAdminPath = url.pathname.startsWith('/admin') || url.pathname.startsWith
 if (isAdminPath && env.ADMIN_SECRET) {
 const cookieToken = (request.headers.get('Cookie') || '').match(/admin_token=([^;]+)/)?.[1] || '';
 const urlToken = url.searchParams.get('key') || '';
-const headerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\\s+/i, '');
+const headerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
 const token = cookieToken || urlToken || headerToken;
 if (token !== env.ADMIN_SECRET) {
 return new Response('🔒 دسترسی غیرمجاز. با ?key=YOUR_SECRET وارد شوید.', { status: 401 });
@@ -585,7 +585,7 @@ headers: { 'Content-Type': 'text/html; charset=utf-8' }
 
 
 // =============== اتصال هوش مصنوعی شخصی هر کاربر (BYO) ===============
-// کاربر می‌تواند Base URL و API Key و نام مدل خودش را بدهد
+// کاربر می‌تواند Base URL و API Key و نام مدل خودش (پولی یا رایگان) را بدهد
 // و همه قابلیت‌های ربات با مدل خودش کار کند.
 // کلید API هر کاربر جداگانه در KV ذخیره می‌شود، هرگز به مدل نشان داده نمی‌شود
 // و پیام حاوی کلید بلافاصله از چت پاک می‌شود.
@@ -1037,7 +1037,7 @@ await sendMessage(chatId, `❌ خطا: ${error.message}`, env);
 
 // دستورات
 async function handleCommand(chatId, userId, text, env, messageId) {
-const parts = text.trim().split(/\\s+/);
+const parts = text.trim().split(/\s+/);
 const command = parts[0].toLowerCase();
 const args = parts.slice(1);
 const settings = await getSettingsData(env);
@@ -1058,31 +1058,31 @@ break;
 }
 
 case '/help': {
-let help = '📋 راهنما:\\n\\n' +
-'/start - شروع مجدد\\n' +
-'/help - نمایش این راهنما\\n' +
-'/ai - اتصال مدل هوش مصنوعی شخصی (Base URL + API Key + نام مدل)\\n' +
-'/lang <زبان> - تنظیم زبان پیش‌فرض\\n' +
-'/clear - پاک کردن حافظه گفتگو\\n\\n' +
-'🤖 قابلیت‌ها:\\n' +
-'• ارسال کد (متنی) → دیباگ خودکار با هوش مصنوعی\\n' +
-'• ارسال سوال → پاسخ از هوش مصنوعی (با حافظه گفتگو)\\n' +
-'• search: عبارت → جستجوی وب\\n' +
-'• 📷 ارسال اسکرین‌شات خطا → خواندن خطا از تصویر و ارائه راه‌حل\\n' +
-'• 📄 ارسال فایل کد → تحلیل و دیباگ فایل\\n' +
-'• 🗜️ ارسال ZIP مخزن → باز کردن و خواندن کامل کدها و پیدا کردن باگ‌ها\\n' +
-'• می‌توانید زیر عکس/فایل توضیح یا سوال خود را بنویسید (Caption)\\n\\n' +
-'🧠 هوش مصنوعی شخصی:\\n' +
-'اگر به مدل پولی یا رایگان دسترسی داری، با /ai یا دکمه‌های ربات وصلش کن تا همه قابلیت‌ها با مدل خودت کار کنه.\\n\\n' +
-'🐙 گیت‌هاب:\\n' +
-'/github <توکن> - وصل کردن گیت‌هاب (در گفت‌وگوی خصوصی؛ پیام توکن برای حذف فرستاده می‌شود)\\n' +
-'/github - وضعیت اتصال\\n' +
-'/github_off - حذف توکن\\n' +
-'/workspace - فایل‌های آماده برای پوش\\n' +
-'/workspace_clear - خالی کردن فضای کار\\n' +
+let help = '📋 راهنما:\n\n' +
+'/start - شروع مجدد\n' +
+'/help - نمایش این راهنما\n' +
+'/ai - اتصال مدل هوش مصنوعی شخصی (Base URL + API Key + نام مدل)\n' +
+'/lang <زبان> - تنظیم زبان پیش‌فرض\n' +
+'/clear - پاک کردن حافظه گفتگو\n\n' +
+'🤖 قابلیت‌ها:\n' +
+'• ارسال کد (متنی) → دیباگ خودکار با هوش مصنوعی\n' +
+'• ارسال سوال → پاسخ از هوش مصنوعی (با حافظه گفتگو)\n' +
+'• search: عبارت → جستجوی وب\n' +
+'• 📷 ارسال اسکرین‌شات خطا → خواندن خطا از تصویر و ارائه راه‌حل\n' +
+'• 📄 ارسال فایل کد → تحلیل و دیباگ فایل\n' +
+'• 🗜️ ارسال ZIP مخزن → باز کردن و خواندن کامل کدها و پیدا کردن باگ‌ها\n' +
+'• می‌توانید زیر عکس/فایل توضیح یا سوال خود را بنویسید (Caption)\n\n' +
+'🧠 هوش مصنوعی شخصی:\n' +
+'اگر به مدل پولی یا رایگان دسترسی داری، با /ai یا دکمه‌های ربات وصلش کن تا همه قابلیت‌ها با مدل خودت کار کنه.\n\n' +
+'🐙 گیت‌هاب:\n' +
+'/github <توکن> - وصل کردن گیت‌هاب (در گفت‌وگوی خصوصی؛ پیام توکن برای حذف فرستاده می‌شود)\n' +
+'/github - وضعیت اتصال\n' +
+'/github_off - حذف توکن\n' +
+'/workspace - فایل‌های آماده برای پوش\n' +
+'/workspace_clear - خالی کردن فضای کار\n' +
 'بعد از وصل شدن، کافیه طبیعی بگی؛ مثلاً: «این ZIP رو تو یه ریپو خصوصی جدید به اسم my-app پوش کن»';
 if (!(await hasAnyAI(userId, env, settings))) {
-help += '\\n\\n⚠️ هوش مصنوعی هنوز تنظیم نشده است! می‌توانید با /ai مدل شخصی خودتان را وصل کنید.';
+help += '\n\n⚠️ هوش مصنوعی هنوز تنظیم نشده است! می‌توانید با /ai مدل شخصی خودتان را وصل کنید.';
 }
 await sendMessage(chatId, help, env, aiMenuKeyboard(!!(await getUserAIConn(userId, env))));
 break;
@@ -1130,8 +1130,8 @@ if (!ws.files.length) {
 await sendMessage(chatId, 'فضای کار خالیه. یه فایل ZIP یا فایل کد بفرست تا اینجا ذخیره بشه.', env);
 } else {
 const total = ws.files.reduce((a, f) => a + (f.size || 0), 0);
-const list = ws.files.slice(0, 40).map(f => '- ' + f.path).join('\\n');
-await sendMessage(chatId, `فضای کار: ${ws.name || 'بدون نام'} — ${ws.files.length} فایل (${formatSizeClient(total)})\\n\\n${list}${ws.files.length > 40 ? `\\n... و ${ws.files.length - 40} فایل دیگر` : ''}`, env);
+const list = ws.files.slice(0, 40).map(f => '- ' + f.path).join('\n');
+await sendMessage(chatId, `فضای کار: ${ws.name || 'بدون نام'} — ${ws.files.length} فایل (${formatSizeClient(total)})\n\n${list}${ws.files.length > 40 ? `\n... و ${ws.files.length - 40} فایل دیگر` : ''}`, env);
 }
 break;
 }
@@ -1155,7 +1155,7 @@ if (!text) return;
 const settings = await getSettingsData(env);
 
 // ۱) جستجوی وب: "search: عبارت" یا "جستجو: عبارت"
-const searchMatch = text.match(/^\\s*(search|جستجو)\\s*:\\s*(.+)$/i);
+const searchMatch = text.match(/^\s*(search|جستجو)\s*:\s*(.+)$/i);
 if (searchMatch) {
 if (!settings.search_enabled) {
 await sendMessage(chatId, '⚠️ قابلیت جستجو در حال حاضر غیرفعال است.', env);
@@ -1165,7 +1165,7 @@ const query = searchMatch[2].trim();
 await sendChatAction(chatId, 'typing', env);
 const result = await webSearch(query);
 await incrementStat('total_search', env);
-await sendLongMessage(chatId, `🌐 نتیجه جستجو برای «${query}»:\\n\\n${result}`, env);
+await sendLongMessage(chatId, `🌐 نتیجه جستجو برای «${query}»:\n\n${result}`, env);
 return;
 }
 
@@ -1193,14 +1193,14 @@ return;
 // ۴) بدون AI → تحلیل محلی ساده
 const report = analyzeCode(text, settings.default_language);
 await incrementStat('total_code', env);
-await sendLongMessage(chatId, report + '\\n\\n💡 برای دیباگ واقعی، کلید API را در پنل ادمین تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.', env);
+await sendLongMessage(chatId, report + '\n\n💡 برای دیباگ واقعی، کلید API را در پنل ادمین تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.', env);
 }
 
 // تشخیص دقیق‌تر: کد یا لاگ خطا؟ (سوال‌های معمولی وارد پرامپت دیباگ نمی‌شوند)
 function isLikelyCode(text) {
 if (text.includes('```')) return true;
-const lineCount = text.split('\\n').length;
-if (lineCount >= 3 && /Traceback \\(most recent call last\\)\\|^\\s*at\\s+\\S+.*:\\d+:\\d+|\\b\\w*(Error|Exception)\\b\\s*:/m.test(text)) return true;
+const lineCount = text.split('\n').length;
+if (lineCount >= 3 && /Traceback \(most recent call last\)|^\s*at\s+\S+.*:\d+:\d+|\b\w*(Error|Exception)\b\s*:/m.test(text)) return true;
 return lineCount >= 3 && detectLanguage(text) !== null;
 }
 
