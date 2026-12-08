@@ -1,7 +1,7 @@
 // worker.js - دستیار کدنویسی تلگرام + پنل ادمین (نسخه 3)
 // امکانات: دیباگ کد با AI، حافظه گفتگو (D1)، جستجوی وب، خواندن اسکرین‌شات خطا،
 //          خواندن فایل، تحلیل کامل مخزن (ZIP)، اتصال مدل هوش مصنوعی شخصی هر کاربر (/ai)
-// مدل: anthropic/claude-sonnet-4 | Base URL: bedrock-mantle
+// مدل: anthropropic/claude-sonnet-4 | Base URL: bedrock-mantle
 //
 // Bindings لازم: DB (D1) ، STATS (KV) ، FILES (KV)
 // Secrets/Vars: TELEGRAM_BOT_TOKEN ، (اختیاری) ADMIN_SECRET ، WEBHOOK_SECRET ، OPENAI_API_KEY ، OPENAI_BASE_URL
@@ -71,7 +71,7 @@ const AGENT_PROMPT = `تو یک دستیار هوشمند و رفیق کاربر
 - پیام کامیت را کوتاه، معنادار و انگلیسی بنویس (مگر کاربر چیز دیگری بخواهد).
 
 اگر پیام کاربر فقط گپ یا سوال است، ابزار صدا نزن و طبیعی جواب بده.
-${STYLE}`,
+${STYLE}`;
 
 // =============== تنظیمات پیش‌فرض ===============
 const DEFAULT_SETTINGS = {
@@ -149,7 +149,7 @@ return await setupWebhook(url, env);
 // ============ احراز هویت اختیاری پنل ============
 const isAdminPath = url.pathname.startsWith('/admin') || url.pathname.startsWith('/api');
 if (isAdminPath && env.ADMIN_SECRET) {
-const cookieToken = (request.headers.get('Cookie') || '').match(/admin_token=([^;]+)/)?.[1] || '';
+const cookieToken = (request.headers.get('Cookie') || '').match(/admin_token=([^;]+);?/)?.[1] || '';
 const urlToken = url.searchParams.get('key') || '';
 const headerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
 const token = cookieToken || urlToken || headerToken;
@@ -585,7 +585,7 @@ headers: { 'Content-Type': 'text/html; charset=utf-8' }
 
 
 // =============== اتصال هوش مصنوعی شخصی هر کاربر (BYO) ===============
-// کاربر می‌تواند Base URL و API Key و نام مدل خودش (پولی یا رایگان) را بدهد
+// کاربر می‌تواند Base URL و API Key و نام مدل خودش را بدهد
 // و همه قابلیت‌های ربات با مدل خودش کار کند.
 // کلید API هر کاربر جداگانه در KV ذخیره می‌شود، هرگز به مدل نشان داده نمی‌شود
 // و پیام حاوی کلید بلافاصله از چت پاک می‌شود.
@@ -1204,4 +1204,4 @@ if (lineCount >= 3 && /Traceback \(most recent call last\)|^\s*at\s+\S+.*:\d+:\d
 return lineCount >= 3 && detectLanguage(text) !== null;
 }
 
-// تشخیص زبان برنامه‌نویسی از الگوهای کد... [TRUNCATED CONTENT]
+// تشخیص زبان برنامه‌نویسی از الگوهای کد...
