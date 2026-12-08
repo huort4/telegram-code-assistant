@@ -27,40 +27,44 @@
 - حذف اتصال: `/ai off` یا دکمه «🗑 حذف اتصال»
 - تست محلی: `node test.mjs`
 
-## تنظیمات لازم
+## راه‌اندازی Cloudflare
 
-### Secrets (از طریق Cloudflare Dashboard یا Wrangler CLI)
+1. مخزن را به Cloudflare Workers وصل کنید (یا با Wrangler اجرا کنید).
+2. موارد لازم را در Cloudflare Dashboard > **Workers & Pages > Settings > Variables and Secrets** تنظیم کنید:
+   - **Secrets**: `TELEGRAM_BOT_TOKEN`؛ همچنین `WEBHOOK_SECRET` و `ADMIN_SECRET` در صورت استفاده.
+   - **Variables**: متغیرهای غیرمحرمانه‌ای مثل `OPENAI_BASE_URL` یا مقدارهای پیش‌فرض را می‌توان به‌صورت Variable تنظیم کرد.
+   - `OPENAI_API_KEY` فقط در صورت استفاده از کلید مشترک مدیر لازم است و باید **Secret** باشد.
+3. Bindingهای D1 و KV را طبق `wrangler.toml` متصل کنید.
+4. برای Wrangler CLI:
 
 ```bash
+npx wrangler login
 npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put OPENAI_API_KEY        # اختیاری
-npx wrangler secret put ADMIN_SECRET           # اختیاری - برای پنل ادمین
-npx wrangler secret put WEBHOOK_SECRET         # اختیاری
+# اختیاری، در صورت استفاده:
+npx wrangler secret put WEBHOOK_SECRET
+npx wrangler secret put ADMIN_SECRET
+npx wrangler secret put OPENAI_API_KEY
+npx wrangler deploy
 ```
 
-⚠️ نکته مهم: ورکر زنده در کلودفلر `silent-pine-e5cd` نام دارد (نه `telegram-code-assistant`) و توکن ربات در آن به‌صورت متغیر plain text در داشبورد تنظیم شده است. در اولین فرصت بهتر است به secret تبدیل شود. اگر توکن را از داشبورد حذف و با `wrangler secret put` دوباره تنظیم کنید، این مشکل برطرف می‌شود.
+`wrangler secret put` مقدار را به‌عنوان Secret نگه می‌دارد؛ توکن‌ها و کلیدهای خصوصی را در `[vars]`، فایل‌های مخزن، پیام کامیت یا کد قرار ندهید. اگر Secretها قبلاً تنظیم شده‌اند، دوباره لازم نیست واردشان کنید.
 
-### Bindings
+## اتصال GitHub
+
+برای اتصال، در گفت‌وگوی خصوصی با ربات دستور `/github` را بفرستید؛ راهنمای ساخت توکن و دسترسی‌های لازم را دریافت می‌کنید. سپس توکن را با `/github <توکن>` بفرستید. اگر توکن به‌صورت پیام جداگانه هم ارسال شود، ربات آن را شناسایی می‌کند. پیام توکن بلافاصله برای حذف فرستاده می‌شود؛ اگر تلگرام اجازهٔ حذف نداد، خودتان آن پیام را حذف کنید.
+
+- ساخت توکن: [GitHub Settings > Personal access tokens](https://github.com/settings/tokens)
+- برای **Fine-grained token**، مخزن‌های موردنیاز را انتخاب کنید و فقط دسترسی لازم برای کارتان را بدهید: `Contents` برای خواندن/ویرایش/پوش، `Pull requests` برای PR، و `Administration` فقط برای ساخت مخزن یا کارهای مدیریتی.
+- برای **Classic token**، `repo` دسترسی گسترده‌تری دارد و فقط وقتی واقعاً لازم است انتخابش کنید؛ برای مخزن عمومی و عملیات خواندن عمومی ممکن است نیازی به مجوز نوشتن نباشد.
+- دسترسی‌ها بر اساس کاری که می‌خواهید انجام دهید فرق می‌کند؛ لازم نیست از ابتدا همهٔ مجوزها را فعال کنید. اگر عملیاتی به مجوز دیگری نیاز داشت، ربات خطای GitHub را گزارش می‌کند تا همان دسترسی تکمیل شود.
+- ربات توکن را اعتبارسنجی و برای هر کاربر جداگانه در KV نگه می‌دارد؛ توکن را به مدل هوش مصنوعی نمی‌فرستد. برای قطع اتصال `/github_off` یا `/github off` را بفرستید.
+
+## Bindings
 
 - **D1 Database**: برای حافظه گفتگو و کاربران
-- **KV Namespaces**: 
+- **KV Namespaces**:
   - `STATS`: آمار، تنظیمات، توکن گیت‌هاب، فضای کار
   - `FILES`: متادیتای فایل‌ها
-
-## استقرار
-
-```bash
-# نصب Wrangler
-npm install -g wrangler
-
-# احراز هویت
-wrangler login
-
-# استقرار
-wrangler deploy
-
-# یا از طریق Git Integration در Cloudflare Dashboard
-```
 
 ## فایل‌ها
 
@@ -70,9 +74,10 @@ wrangler deploy
 
 ## امنیت
 
-- توکن‌های GitHub هر کاربر جداگانه در KV ذخیره می‌شود
-- فایل‌های `.env` و رمزها در ZIP نادیده گرفته می‌شوند
-- پیام حاوی توکن بلافاصله از چت پاک می‌شود
+- توکن‌های GitHub هر کاربر جداگانه در KV ذخیره می‌شود و به مدل هوش مصنوعی داده نمی‌شوند.
+- Secretهای Cloudflare (از جمله `TELEGRAM_BOT_TOKEN`) باید در Secret Store کلودفلر بمانند؛ آن‌ها را در متن ساده، `[vars]` یا مخزن ثبت نکنید.
+- فایل‌های `.env` و رمزها در ZIP نادیده گرفته می‌شوند.
+- پیام حاوی توکن بلافاصله برای حذف از چت ارسال می‌شود؛ اگر حذف ناموفق بود، پیام را دستی پاک کنید.
 
 ---
 پروژه شخصی
