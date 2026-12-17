@@ -1,14 +1,30 @@
-// worker.js - دستیار کدنویسی تلگرام + پنل ادمین (نسخه 3)
+// worker.js - دستیار کدنویسی تلگرام + پنل ادمین (نسخه 5)
 // امکانات: دیباگ کد با AI، حافظه گفتگو (D1)، جستجوی وب، خواندن اسکرین‌شات خطا،
-//          خواندن فایل، تحلیل کامل مخزن (ZIP)، اتصال مدل هوش مصنوعی شخصی هر کاربر (/ai)
-// مدل: anthropic/claude-sonnet-4 | Base URL: bedrock-mantle
+//          خواندن فایل، تحلیل کامل مخزن (ZIP)، اتصال هر نوع مدل هوش مصنوعی با کلید خودت (/ai)
+//          نسخه 5: اجرای کد (/run و ابزار run_code)، دکمه‌های سریع زیر جواب‌ها، حالت پروژه (/project)،
+//          پوش و Pull Request با یک دستور (/push، /pr)
 //
 // Bindings لازم: DB (D1) ، STATS (KV) ، FILES (KV)
-// Secrets/Vars: TELEGRAM_BOT_TOKEN ، (اختیاری) ADMIN_SECRET ، WEBHOOK_SECRET ، OPENAI_API_KEY ، OPENAI_BASE_URL
+// Secrets/Vars: TELEGRAM_BOT_TOKEN ، (اختیاری) WEBHOOK_SECRET ، ADMIN_SECRET ، OWNER_ID
+// هیچ کلید یا سرویس پیش‌فرضی در کد نیست؛ اتصال هوش مصنوعی را خودت با /ai (یا پنل ادمین) تنظیم می‌کنی.
 
-// =============== تنظیمات پیش‌فرض هوش مصنوعی ===============
-const DEFAULT_AI_BASE_URL = 'https://bedrock-mantle.us-east-2.api.aws/v1';
-const DEFAULT_AI_MODEL = 'anthropic/claude-sonnet-4';
+// =============== سرویس‌های هوش مصنوعی پشتیبانی‌شده ===============
+// هر سرویسی که API سازگار با OpenAI دارد، یا Anthropic و Gemini رسمی، از همین‌جا وصل می‌شود.
+const AI_PROVIDERS = {
+openai: { name: 'OpenAI', type: 'openai', base_url: 'https://api.openai.com/v1', needs_key: true, models: 'gpt-4o-mini، gpt-4o، o4-mini' },
+anthropic: { name: 'Anthropic (Claude)', type: 'anthropic', base_url: 'https://api.anthropic.com/v1', needs_key: true, models: 'claude-sonnet-4-20250514، claude-3-5-haiku-20241022' },
+gemini: { name: 'Google Gemini', type: 'gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta', needs_key: true, models: 'gemini-2.5-flash، gemini-2.5-pro' },
+openrouter: { name: 'OpenRouter', type: 'openai', base_url: 'https://openrouter.ai/api/v1', needs_key: true, models: 'openai/gpt-4o-mini، anthropic/claude-sonnet-4، deepseek/deepseek-chat' },
+groq: { name: 'Groq', type: 'openai', base_url: 'https://api.groq.com/openai/v1', needs_key: true, models: 'llama-3.3-70b-versatile، llama-3.1-8b-instant' },
+github: { name: 'GitHub Models', type: 'openai', base_url: 'https://models.github.ai/inference', needs_key: true, models: 'openai/gpt-4o-mini، openai/gpt-4.1' },
+cloudflare: { name: 'Cloudflare Workers AI', type: 'openai', base_url: '', needs_key: true, needs_account: true, models: '@cf/meta/llama-3.3-70b-instruct-fp8-fast، @cf/openai/gpt-oss-120b' },
+deepseek: { name: 'DeepSeek', type: 'openai', base_url: 'https://api.deepseek.com/v1', needs_key: true, models: 'deepseek-chat، deepseek-reasoner' },
+mistral: { name: 'Mistral', type: 'openai', base_url: 'https://api.mistral.ai/v1', needs_key: true, models: 'mistral-large-latest، mistral-small-latest' },
+xai: { name: 'xAI (Grok)', type: 'openai', base_url: 'https://api.x.ai/v1', needs_key: true, models: 'grok-3-mini، grok-4' },
+ollama: { name: 'Ollama (محلی/سرور خودت)', type: 'openai', base_url: 'http://localhost:11434/v1', needs_key: false, models: 'llama3.2، qwen2.5-coder' },
+custom: { name: 'سفارشی (هر سرویس سازگار با OpenAI)', type: 'openai', base_url: '', needs_key: false, models: 'نام مدل را از سرویس خودت بردار' }
+};
+const AI_PROVIDER_ORDER = ['openai', 'anthropic', 'gemini', 'openrouter', 'groq', 'github', 'cloudflare', 'deepseek', 'mistral', 'xai', 'ollama', 'custom'];
 
 // =============== حافظه گفتگو ===============
 const MEMORY_DEFAULT_MESSAGES = 30;      // تعداد پیام‌های نگه‌داشته‌شده (کاربر + ربات)
@@ -52,7 +68,7 @@ ${STYLE}`
 };
 
 // پرامپت حالت «ایجنت» — ربات با ابزارها کار واقعی انجام می‌دهد (گیت‌هاب، فایل‌ها، جستجو)
-const AGENT_PROMPT = `تو یک دستیار هوشمند و رفیق کاربر هستی که برنامه‌نویسی را خیلی خوب بلدی و می‌توانی با ابزارهایی که داری کار واقعی انجام بدهی (ساخت مخزن گیت‌هاب، کامیت و پوش، خواندن و ویرایش فایل‌ها، ساخت برنچ و Pull Request، جستجوی وب).
+const AGENT_PROMPT = `تو یک دستیار هوشمند و رفیق کاربر هستی که برنامه‌نویسی را خیلی خوب بلدی و می‌توانی با ابزارهایی که داری کار واقعی انجام بدهی (ساخت مخزن گیت‌هاب، کامیت و پوش، خواندن و ویرایش فایل‌ها، ساخت برنچ و Pull Request، اجرای کد، مدیریت پروژه‌ها، جستجوی وب).
 
 روش کار تو (خیلی مهم):
 1. اول دقیق بفهم کاربر چه می‌خواهد. اگر چیز مهمی مبهم است (مثلاً اسم مخزن، عمومی/خصوصی، کدام برنچ) و نمی‌شود از گفتگو فهمید، یک سوال کوتاه بپرس. در غیر این صورت سوال نپرس و کار را انجام بده.
@@ -60,7 +76,8 @@ const AGENT_PROMPT = `تو یک دستیار هوشمند و رفیق کاربر
 3. کار را با ابزارها واقعاً انجام بده. هرگز نگو «انجام شد» مگر ابزار واقعاً موفق شده باشد. نتیجه، لینک یا شناسه را از خروجی ابزار بردار، از خودت نساز.
 4. بعد از انجام، نتیجه را بررسی کن (مثلاً لیست فایل‌های مخزن را بعد از پوش ببین).
 5. اگر خطا خورد، علت را از پیام خطا بفهم و راه دیگری امتحان کن؛ یک کار شکست‌خورده را عیناً تکرار نکن. اگر واقعاً گیر کردی، صادقانه بگو مشکل چیست و کاربر چه کاری باید بکند.
-6. در پایان خیلی کوتاه بگو چه کار کردی و نتیجه چه شد (با لینک).
+6. اگر کد نوشتی و می‌خواهی مطمئن شوی درست کار می‌کند، با ابزار run_code اجرا و تستش کن و خروجی واقعی را بگو.
+7. در پایان خیلی کوتاه بگو چه کار کردی و نتیجه چه شد (با لینک).
 
 احتیاط:
 - کارهایی که کاربر صریحاً خواسته (مثلاً «این پروژه رو تو یه ریپو جدید پوش کن») را مستقیم انجام بده.
@@ -74,16 +91,18 @@ const AGENT_PROMPT = `تو یک دستیار هوشمند و رفیق کاربر
 ${STYLE}`;
 
 // =============== تنظیمات پیش‌فرض ===============
+// هیچ سرویس، مدل یا کلید پیش‌فرضی وجود ندارد؛ همه خالی هستند تا خودت وصل کنی.
 const DEFAULT_SETTINGS = {
 max_code_length: 8000,
 default_language: 'python',
-welcome_message: 'سلام! من دستیار کدنویسی‌ات هستم. هر سوالی داری راحت بپرس، کد یا اسکرین‌شات خطا بفرست، یا اگه توکن گیت‌هاب بدی، پروژه‌ات رو برات پوش می‌کنم. /help هم راهنماست.',
+welcome_message: 'سلام! من دستیار کدنویسی‌ات هستم. هر سوالی داری راحت بپرس، کد یا اسکرین‌شات خطا بفرست، یا اگه توکن گیت‌هاب بدی، پروژه‌ات رو برات پوش می‌کنم. برای وصل کردن مدل هوش مصنوعی /ai رو بزن. /help هم راهنماست.',
 search_enabled: true,
 memory_messages: MEMORY_DEFAULT_MESSAGES,
+ai_provider: '',
 ai_api_key: '',
-ai_base_url: DEFAULT_AI_BASE_URL,
-ai_model: DEFAULT_AI_MODEL,
-ai_vision_model: DEFAULT_AI_MODEL
+ai_base_url: '',
+ai_model: '',
+ai_vision_model: ''
 };
 
 // پسوندهای فایل متنی/کد قابل تحلیل
@@ -146,15 +165,23 @@ if (url.pathname === '/setup' && request.method === 'GET') {
 return await setupWebhook(url, env);
 }
 
-// ============ احراز هویت اختیاری پنل ============
+// ============ احراز هویت پنل (ادمین = خودت) ============
+// اگر ADMIN_SECRET تنظیم شده باشد با آن وارد می‌شوی، وگرنه کلید ورود همان آیدی تلگرام خودت (OWNER_ID) است.
 const isAdminPath = url.pathname.startsWith('/admin') || url.pathname.startsWith('/api');
-if (isAdminPath && env.ADMIN_SECRET) {
+if (isAdminPath) {
 const cookieToken = (request.headers.get('Cookie') || '').match(/admin_token=([^;]+)/)?.[1] || '';
 const urlToken = url.searchParams.get('key') || '';
 const headerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
 const token = cookieToken || urlToken || headerToken;
-if (token !== env.ADMIN_SECRET) {
-return new Response('🔒 دسترسی غیرمجاز. با ?key=YOUR_SECRET وارد شوید.', { status: 401 });
+let valid = false;
+if (env.ADMIN_SECRET) {
+valid = token === env.ADMIN_SECRET;
+} else {
+const ownerId = await getOwnerId(env);
+valid = ownerId ? token === String(ownerId) : true;
+}
+if (!valid) {
+return new Response('🔒 دسترسی غیرمجاز. آدرس را با ?key= باز کن (کلید ادمین یا آیدی تلگرام خودت).', { status: 401 });
 }
 }
 
@@ -377,21 +404,27 @@ ${users.map(user => `
 <div id="ai-tab" class="tab-content">
 <div class="panel">
 <h2>🤖 اتصال به هوش مصنوعی</h2>
-<p class="hint">✅ مدل پیش‌فرض: <code>${DEFAULT_AI_MODEL}</code> — این مدل هم متن/کد و هم تصویر (عکس) را پشتیبانی می‌کند</p>
-<p class="hint">Base URL پیش‌فرض پروژه: <code>${DEFAULT_AI_BASE_URL}</code></p>
+<p class="hint">هیچ کلید، سرویس یا مدل پیش‌فرضی در کد نیست. اینجا می‌تونی یک اتصال کلی برای ربات بذاری؛ یا از خود تلگرام با دستور <code>/ai</code> هر سرویسی را با کلید خودت وصل کنی.</p>
+<p class="hint">سرویس‌های آماده در ربات: OpenAI، Anthropic (Claude)، Google Gemini، OpenRouter، Groq، GitHub Models، Cloudflare Workers AI، DeepSeek، Mistral، xAI (Grok)، Ollama و هر سرویس دلخواه سازگار با OpenAI.</p>
 <form onsubmit="saveAISettings(event)">
+<label>سرویس:</label>
+<select id="aiProvider">
+<option value="" ${!settings.ai_provider ? 'selected' : ''}>— سفارشی / انتخاب نشده —</option>
+${AI_PROVIDER_ORDER.map(k => `<option value="${k}" ${settings.ai_provider === k ? 'selected' : ''}>${escapeHtml(AI_PROVIDERS[k].name)}</option>`).join('')}
+</select>
+
 <label>Base URL:</label>
-<input type="text" id="aiBaseUrl" value="${escapeHtml(settings.ai_base_url)}">
+<input type="text" id="aiBaseUrl" value="${escapeHtml(settings.ai_base_url || '')}" placeholder="https://api.openai.com/v1">
 
 <label>API Key:</label>
 <input type="text" id="aiApiKey" placeholder="کلید خود را وارد کنید (برای حفظ کلید قبلی خالی بگذارید)" value="${escapeHtml(maskApiKey(settings.ai_api_key))}">
 
 <label>نام مدل (متن و کد):</label>
-<input type="text" id="aiModel" value="${escapeHtml(settings.ai_model)}">
+<input type="text" id="aiModel" value="${escapeHtml(settings.ai_model || '')}" placeholder="gpt-4o-mini">
 
 <label>نام مدل (بینایی — برای تحلیل عکس):</label>
-<input type="text" id="aiVisionModel" value="${escapeHtml(settings.ai_vision_model)}">
-<p class="hint">Claude Sonnet 4 قابلیت بینایی دارد؛ همان مدل برای تحلیل عکس هم استفاده می‌شود.</p>
+<input type="text" id="aiVisionModel" value="${escapeHtml(settings.ai_vision_model || '')}" placeholder="خالی = همان مدل بالا">
+<p class="hint">اگر مدل بینایی جداگانه نمی‌خواهی، خالی بگذار تا از همان مدل اصلی استفاده شود.</p>
 
 <button type="submit" class="btn btn-success">💾 ذخیره</button>
 <button type="button" class="btn btn-info" onclick="testAI()">🔌 تست اتصال</button>
@@ -515,6 +548,7 @@ alert(result.message);
 async function saveAISettings(event) {
 event.preventDefault();
 const settings = {
+ai_provider: document.getElementById('aiProvider').value,
 ai_base_url: document.getElementById('aiBaseUrl').value.trim(),
 ai_api_key: document.getElementById('aiApiKey').value.trim(),
 ai_model: document.getElementById('aiModel').value.trim(),
@@ -584,14 +618,33 @@ headers: { 'Content-Type': 'text/html; charset=utf-8' }
 }
 
 
-// =============== اتصال هوش مصنوعی شخصی هر کاربر (BYO) ===============
-// کاربر می‌تواند Base URL و API Key و نام مدل خودش (پولی یا رایگان) را بدهد
-// و همه قابلیت‌های ربات با مدل خودش کار کند.
-// کلید API هر کاربر جداگانه در KV ذخیره می‌شود، هرگز به مدل نشان داده نمی‌شود
-// و پیام حاوی کلید بلافاصله از چت پاک می‌شود.
+// =============== اتصال هوش مصنوعی (BYO) — هر سرویس، هر کلید، هر مدل ===============
+// هیچ کلید یا سرویس پیش‌فرضی وجود ندارد. با /ai سرویس را انتخاب می‌کنی،
+// کلید خودت را وارد می‌کنی (پیامش از چت پاک می‌شود) و نام مدل را می‌دهی.
+// پشتیبانی: OpenAI-compatible (OpenAI، OpenRouter، Groq، GitHub Models، Cloudflare،
+// DeepSeek، Mistral، xAI، Ollama، هر سرویس دلخواه) + Anthropic و Gemini رسمی.
 
 function aiConnKey(userId) { return `ai_conn:${userId}`; }
 function aiFlowKey(userId) { return `ai_flow:${userId}`; }
+
+// ---------- ادمین / صاحب ربات ----------
+// فقط خودت از ربات استفاده می‌کنی: اولین کسی که به ربات پیام بدهد خودکار صاحب و ادمین می‌شود،
+// یا می‌توانی در کلادفلر متغیر OWNER_ID (آیدی تلگرام خودت) را بگذاری تا از قبل مشخص باشد.
+async function getOwnerId(env) {
+if (env.OWNER_ID) return String(env.OWNER_ID).trim();
+try { return await env.STATS.get('owner_id'); } catch (e) { return null; }
+}
+
+async function claimOwnerIfNeeded(userId, env) {
+if (env.OWNER_ID) return String(env.OWNER_ID).trim();
+let owner = null;
+try { owner = await env.STATS.get('owner_id'); } catch (e) {}
+if (!owner) {
+owner = String(userId);
+try { await env.STATS.put('owner_id', owner); } catch (e) {}
+}
+return owner;
+}
 
 async function getUserAIConn(userId, env) {
 if (!userId) return null;
@@ -599,13 +652,13 @@ try {
 const raw = await env.STATS.get(aiConnKey(userId));
 if (!raw) return null;
 const conn = JSON.parse(raw);
-return (conn && conn.base_url && conn.api_key && conn.model) ? conn : null;
+return (conn && conn.base_url && conn.model) ? conn : null;
 } catch (e) { return null; }
 }
 
-// آیا اصلاً هوش مصنوعی در دسترس است؟ (اتصال شخصی کاربر → تنظیمات ادمین → متغیر محیطی)
+// آیا اصلاً هوش مصنوعی در دسترس است؟ (اتصال شخصی کاربر → تنظیمات پنل ادمین)
 async function hasAnyAI(userId, env, settings) {
-if (settings?.ai_api_key || env.OPENAI_API_KEY) return true;
+if (settings?.ai_api_key && settings?.ai_model && settings?.ai_base_url) return true;
 return !!(await getUserAIConn(userId, env));
 }
 
@@ -641,6 +694,39 @@ input_field_placeholder: 'مقدار خواسته‌شده را بفرست...'
 };
 }
 
+function providerLabel(key) {
+const p = AI_PROVIDERS[key];
+return p ? p.name : 'سرویس سازگار با OpenAI';
+}
+
+// پیدا کردن سرویس از متن/دکمه‌ای که کاربر فرستاده
+function providerFromInput(text) {
+const t = (text || '').trim().toLowerCase();
+if (AI_PROVIDERS[t]) return t;
+for (const k of AI_PROVIDER_ORDER) {
+if (AI_PROVIDERS[k].name.toLowerCase() === t) return k;
+}
+for (const k of AI_PROVIDER_ORDER) {
+const n = AI_PROVIDERS[k].name.toLowerCase();
+if (t && (t.includes(n) || n.includes(t))) return k;
+}
+return null;
+}
+
+function providerKeyboard() {
+const rows = [];
+for (let i = 0; i < AI_PROVIDER_ORDER.length; i += 2) {
+rows.push(AI_PROVIDER_ORDER.slice(i, i + 2).map(k => ({ text: AI_PROVIDERS[k].name })));
+}
+rows.push([{ text: BTN.cancel }]);
+return {
+keyboard: rows,
+resize_keyboard: true,
+is_persistent: true,
+input_field_placeholder: 'سرویس هوش مصنوعی‌ات را انتخاب کن...'
+};
+}
+
 // سازگاری با پیام‌های قدیمی که دکمه شیشه‌ای داشتند
 function aiMenuKeyboard(connected) { return mainKeyboard(connected); }
 
@@ -650,6 +736,7 @@ let text;
 if (conn) {
 text = '🤖 <b>هوش مصنوعی شخصی</b>\n\n' +
 'وضعیت: ✅ متصل\n' +
+`سرویس: <b>${escapeHtml(providerLabel(conn.provider))}</b>\n` +
 `مدل: <code>${escapeHtml(conn.model)}</code>\n` +
 `Base URL: <code>${escapeHtml(conn.base_url)}</code>\n` +
 `API Key: <code>${escapeHtml(maskApiKey(conn.api_key))}</code>\n\n` +
@@ -657,30 +744,25 @@ text = '🤖 <b>هوش مصنوعی شخصی</b>\n\n' +
 } else {
 text = '🤖 <b>هوش مصنوعی شخصی</b>\n\n' +
 'وضعیت: ⚪️ متصل نیست\n\n' +
-'اگر به مدل پولی یا رایگان دسترسی داری (هر سرویس سازگار با OpenAI API)، با دکمه «' + BTN.connect + '» وصلش کن.\n\n' +
-'لازم داری:\n' +
-'1. Base URL (باید به <code>/v1</code> ختم بشه)\n' +
-'2. API Key\n' +
-'3. نام مدل';
+'هیچ سرویس یا کلید پیش‌فرضی وجود ندارد. با دکمه «' + BTN.connect + '» هر سرویس و مدلی که کلیدش را داری وصل کن.\n\n' +
+'سرویس‌های آماده: OpenAI، Anthropic (Claude)، Google Gemini، OpenRouter، Groq، GitHub Models، Cloudflare Workers AI، DeepSeek، Mistral، xAI (Grok)، Ollama و هر سرویس دلخواه سازگار با OpenAI.';
 }
 await sendMessage(chatId, text, env, mainKeyboard(!!conn), 'HTML');
 }
 
 async function startAiConnectFlow(chatId, userId, env) {
-await env.STATS.put(aiFlowKey(userId), JSON.stringify({ step: 'base_url', data: {} }), { expirationTtl: 600 });
-await sendMessage(chatId,
-'🔗 <b>قدم ۱ از ۳ — Base URL</b>\n\n' +
-'آدرس سرویس را بفرست؛ باید به <code>/v1</code> ختم بشه.\n\n' +
-'نمونه‌ها:\n' +
-'<code>https://api.openai.com/v1</code>\n' +
-'<code>https://api.groq.com/openai/v1</code>\n' +
-'<code>https://openrouter.ai/api/v1</code>', env, cancelKeyboard(), 'HTML');
+await env.STATS.put(aiFlowKey(userId), JSON.stringify({ step: 'provider', data: {} }), { expirationTtl: 600 });
+let text = '🔗 <b>قدم ۱ — انتخاب سرویس</b>\n\n';
+text += 'هر سرویسی که کلیدش را داری از دکمه‌های پایین انتخاب کن:\n\n';
+text += AI_PROVIDER_ORDER.map(k => `• <b>${escapeHtml(AI_PROVIDERS[k].name)}</b>`).join('\n');
+text += '\n\nهر سرویس دیگری هم که API سازگار با OpenAI دارد، با گزینه «سفارشی» وصل می‌شود.';
+await sendMessage(chatId, text, env, providerKeyboard(), 'HTML');
 }
 
 async function removeAiConn(chatId, userId, env) {
 await env.STATS.delete(aiConnKey(userId));
 await env.STATS.delete(aiFlowKey(userId));
-await sendMessage(chatId, '🗑 اتصال هوش مصنوعی شخصی حذف شد.\nاز این به بعد از مدل پیش‌فرض ربات استفاده میشه (اگر ادمین تنظیم کرده باشه).', env, mainKeyboard(false));
+await sendMessage(chatId, '🗑 اتصال هوش مصنوعی حذف شد.\nبرای استفاده دوباره با /ai یا دکمه «' + BTN.connect + '» وصل کن.', env, mainKeyboard(false));
 }
 
 // دکمه‌های کیبورد ثابت؛ اگر پیام یکی از دکمه‌ها بود true برمی‌گردد
@@ -712,29 +794,43 @@ return true;
 return false;
 }
 
+async function askForApiKey(chatId, providerKey, env) {
+const p = AI_PROVIDERS[providerKey] || AI_PROVIDERS.custom;
+let text = '🔑 <b>قدم بعدی — API Key</b>\n\n';
+if (p.needs_key) {
+text += 'کلید API را بفرست. پیامش بلافاصله از چت پاک می‌شود و فقط برای خودت ذخیره می‌شود.\n\n';
+if (providerKey === 'cloudflare') {
+text += 'توکن کلادفلر را از dash.cloudflare.com/profile/api-tokens با دسترسی <b>Workers AI</b> بساز.';
+} else if (providerKey === 'github') {
+text += 'توکن گیت‌هاب را از github.com/settings/tokens بساز (برای GitHub Models دسترسی models:read کافی است).';
+} else {
+text += 'کلید را از پنل همان سرویس بردار.';
+}
+} else {
+text += 'اگر کلید داری بفرست؛ اگر نه «-» را بفرست تا بدون کلید ادامه دهیم.';
+}
+await sendMessage(chatId, text, env, cancelKeyboard(), 'HTML');
+}
+
+function modelPromptText(providerKey) {
+const p = AI_PROVIDERS[providerKey] || AI_PROVIDERS.custom;
+return '🧠 <b>قدم آخر — نام مدل</b>\n\n' +
+`مثلاً: <code>${escapeHtml(p.models)}</code>\n\n` +
+'نام دقیق مدل را که می‌خواهی استفاده کنی بفرست.';
+}
+
+async function askForModel(chatId, providerKey, env) {
+await sendMessage(chatId, modelPromptText(providerKey), env, cancelKeyboard(), 'HTML');
+}
+
 // تست اتصال با مشخصات شخصی کاربر (مستقیم، بدون ذخیره)
 async function testUserAIConn(conn, env) {
-const res = await fetch(`${conn.base_url.replace(/\/+$/, '')}/chat/completions`, {
-method: 'POST',
-headers: {
-'Content-Type': 'application/json',
-'Authorization': `Bearer ${conn.api_key}`
-},
-body: JSON.stringify({
-model: conn.model,
-messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
-max_tokens: 10
-})
-});
-const data = await res.json().catch(() => ({}));
-if (!res.ok) {
-const err = new Error(data.error?.message || data.message || `خطای سرویس (کد ${res.status})`);
-err.status = res.status;
-throw err;
-}
-const content = data.choices?.[0]?.message?.content;
-if (!content) throw new Error('پاسخی از مدل دریافت نشد');
-return String(content).trim().substring(0, 60);
+const reply = await callAI(
+[{ role: 'user', content: 'Reply with exactly: OK' }],
+env,
+{ conn, max_tokens: 16 }
+);
+return String(reply).trim().substring(0, 60);
 }
 
 // دکمه‌های شیشه‌ای پیام‌های قدیمی (callback) — برای سازگاری نگه داشته شده
@@ -745,7 +841,10 @@ const userId = cb.from?.id;
 const data = cb.data || '';
 if (!chatId || !userId) return;
 try {
-if (data === 'ai:connect') await startAiConnectFlow(chatId, userId, env);
+if (data.startsWith('qa|')) {
+const [, ansId, act] = data.split('|');
+await handleQuickAction(chatId, userId, ansId, act, env);
+} else if (data === 'ai:connect') await startAiConnectFlow(chatId, userId, env);
 else if (data === 'ai:remove') await removeAiConn(chatId, userId, env);
 else if (data === 'ai:cancel') { await env.STATS.delete(aiFlowKey(userId)); await sendAiMenu(chatId, userId, env); }
 else await sendAiMenu(chatId, userId, env);
@@ -764,7 +863,7 @@ body: JSON.stringify({ callback_query_id: id, ...(text ? { text } : {}) })
 } catch (e) {}
 }
 
-// ورودی‌های جریان اتصال (wizard). اگر پیام مربوط به جریان بود true برمی‌گردد.
+// ورودی‌های جریان اتصال مدل (wizard). اگر پیام مربوط به جریان بود true برمی‌گردد.
 async function handleAiFlowInput(chatId, userId, text, env, messageId) {
 const raw = await env.STATS.get(aiFlowKey(userId));
 if (!raw) return false;
@@ -773,58 +872,128 @@ try { flow = JSON.parse(raw); } catch (e) { await env.STATS.delete(aiFlowKey(use
 
 const t = (text || '').trim();
 if (!t) return false;
-if (t.toLowerCase() === '/cancel' || t === 'لغو') {
+if (t.toLowerCase() === '/cancel' || t === 'لغو' || t === BTN.cancel) {
 await env.STATS.delete(aiFlowKey(userId));
 const conn = await getUserAIConn(userId, env);
 await sendMessage(chatId, '❌ لغو شد.', env, mainKeyboard(!!conn));
 return true;
 }
 
-if (flow.step === 'base_url') {
-const url = t.replace(/\/+$/, '');
-if (!/^https?:\/\/[^\s]+\/v1$/i.test(url)) {
-await sendMessage(chatId, '⚠️ Base URL باید با <code>/v1</code> تمام بشه.\nمثال: <code>https://api.openai.com/v1</code>\n\nدوباره بفرست.', env, cancelKeyboard(), 'HTML');
+const saveFlow = async (step, data) => {
+flow = { step, data };
+await env.STATS.put(aiFlowKey(userId), JSON.stringify(flow), { expirationTtl: 600 });
+};
+
+if (flow.step === 'provider') {
+const key = providerFromInput(t);
+if (!key) {
+await sendMessage(chatId, '⚠️ از دکمه‌های پایین یکی از سرویس‌ها را انتخاب کن.', env, providerKeyboard());
 return true;
 }
-flow = { step: 'api_key', data: { base_url: url } };
-await env.STATS.put(aiFlowKey(userId), JSON.stringify(flow), { expirationTtl: 600 });
-await sendMessage(chatId, '✅ Base URL ثبت شد.\n\n🔑 <b>قدم ۲ از ۳ — API Key</b>\n\nکلید را بفرست. پیامش بلافاصله از چت پاک میشه و فقط برای خودت ذخیره میشه.', env, cancelKeyboard(), 'HTML');
+const p = AI_PROVIDERS[key];
+if (p.needs_account) {
+await saveFlow('account', { provider: key });
+await sendMessage(chatId,
+`☁️ <b>${escapeHtml(p.name)}</b>\n\n` +
+'<b>قدم ۲ — Account ID</b>\n\n' +
+'آیدی حساب کلادفلر را بفرست (از داشبورد کلادفلر → Workers &amp; Pages → Account details، یا انتهای آدرس داشبورد بعد از /accounts/).',
+env, cancelKeyboard(), 'HTML');
+return true;
+}
+if (!p.base_url) {
+await saveFlow('base_url', { provider: key });
+await sendMessage(chatId,
+`🔗 <b>${escapeHtml(p.name)}</b>\n\n` +
+'<b>قدم ۲ — Base URL</b>\n\n' +
+'آدرس سرویس را بفرست.\n' +
+'مثال: <code>https://api.example.com/v1</code>',
+env, cancelKeyboard(), 'HTML');
+return true;
+}
+await saveFlow('api_key', { provider: key, base_url: p.base_url });
+await askForApiKey(chatId, key, env);
+return true;
+}
+
+if (flow.step === 'account') {
+if (!/^[A-Za-z0-9_-]{8,}$/.test(t)) {
+await sendMessage(chatId, '⚠️ Account ID نامعتبر است (حداقل ۸ کاراکتر، بدون فاصله). دوباره بفرست.', env, cancelKeyboard());
+return true;
+}
+const base_url = `https://api.cloudflare.com/client/v4/accounts/${t}/ai/v1`;
+await saveFlow('api_key', { provider: 'cloudflare', base_url, account_id: t });
+await askForApiKey(chatId, 'cloudflare', env);
+return true;
+}
+
+if (flow.step === 'base_url') {
+let url = t.replace(/\/+$/, '');
+if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+await sendMessage(chatId, '⚠️ آدرس باید با http:// یا https:// شروع شود. دوباره بفرست.', env, cancelKeyboard());
+return true;
+}
+url = url.replace(/\/chat\/completions$/i, '').replace(/\/+$/, '');
+const providerKey = flow.data.provider || 'custom';
+await saveFlow('api_key', { ...flow.data, base_url: url });
+await askForApiKey(chatId, providerKey, env);
 return true;
 }
 
 if (flow.step === 'api_key') {
+const providerKey = flow.data.provider || 'custom';
+const p = AI_PROVIDERS[providerKey] || AI_PROVIDERS.custom;
+const optional = !p.needs_key;
+const skip = t === '-' || t.toLowerCase() === 'skip' || t === 'بدون کلید' || t === 'ندارم';
+if (optional && skip) {
+await deleteTelegramMessage(chatId, messageId, env);
+await saveFlow('model', { ...flow.data, api_key: '' });
+await askForModel(chatId, providerKey, env);
+return true;
+}
 if (t.length < 8 || /\s/.test(t)) {
-await sendMessage(chatId, '⚠️ این کلید معتبر به نظر نمیاد (بدون فاصله و حداقل ۸ کاراکتر). دوباره بفرست.', env, cancelKeyboard());
+await sendMessage(chatId, optional
+? '⚠️ کلید معتبر به نظر نمی‌رسد (بدون فاصله و حداقل ۸ کاراکتر). اگر کلید نداری «-» را بفرست.'
+: '⚠️ این کلید معتبر به نظر نمی‌رسد (بدون فاصله و حداقل ۸ کاراکتر). دوباره بفرست.', env, cancelKeyboard());
 return true;
 }
 const deleted = await deleteTelegramMessage(chatId, messageId, env);
-flow = { step: 'model', data: { ...flow.data, api_key: t } };
-await env.STATS.put(aiFlowKey(userId), JSON.stringify(flow), { expirationTtl: 600 });
-let msg = '✅ API Key ثبت شد' + (deleted ? ' و پیامش از چت پاک شد.' : '. (نتونستم پیامش رو پاک کنم؛ خودت پاکش کن)');
-msg += '\n\n🧠 <b>قدم ۳ از ۳ — نام مدل</b>\n\nمثال: <code>gpt-4o-mini</code> یا <code>llama-3.3-70b-versatile</code>';
+await saveFlow('model', { ...flow.data, api_key: t });
+let msg = '✅ API Key ثبت شد' + (deleted ? ' و پیامش از چت پاک شد.' : '. (نتوانستم پیامش را پاک کنم؛ خودت پاکش کن)');
+msg += '\n\n' + modelPromptText(providerKey);
 await sendMessage(chatId, msg, env, cancelKeyboard(), 'HTML');
 return true;
 }
 
 if (flow.step === 'model') {
-if (t.includes('\n') || t.length > 100) {
-await sendMessage(chatId, '⚠️ فقط نام مدل را بفرست. مثال: <code>gpt-4o-mini</code>', env, cancelKeyboard(), 'HTML');
+if (t.includes('\n') || t.length > 120) {
+await sendMessage(chatId, '⚠️ فقط نام مدل را بفرست (یک خط، حداکثر ۱۲۰ کاراکتر).', env, cancelKeyboard());
 return true;
 }
-const conn = { ...flow.data, model: t };
+const providerKey = flow.data.provider || 'custom';
+const p = AI_PROVIDERS[providerKey] || AI_PROVIDERS.custom;
+const conn = {
+provider: providerKey,
+base_url: flow.data.base_url,
+api_key: flow.data.api_key || '',
+model: t,
+...(flow.data.account_id ? { account_id: flow.data.account_id } : {})
+};
 await sendChatAction(chatId, 'typing', env);
 try {
 await testUserAIConn(conn, env);
 await env.STATS.put(aiConnKey(userId), JSON.stringify(conn));
 await env.STATS.delete(aiFlowKey(userId));
 await sendMessage(chatId,
-`🎉 <b>متصل شدی</b>\n\nمدل <code>${escapeHtml(conn.model)}</code> فعال شد و همه قابلیت‌های ربات با همین مدل کار می‌کنند.\n\n` +
-'💡 برای تحلیل عکس، مدل باید قابلیت بینایی (vision) داشته باشه.', env, mainKeyboard(true), 'HTML');
+`🎉 <b>متصل شدی</b>\n\n` +
+`سرویس: <b>${escapeHtml(p.name)}</b>\n` +
+`مدل: <code>${escapeHtml(conn.model)}</code>\n\n` +
+'از این به بعد همه قابلیت‌های ربات (چت، دیباگ، عکس، فایل، ZIP و ایجنت گیت‌هاب) با همین مدل کار می‌کنند.\n\n' +
+'💡 اگر مدلت بینایی (vision) داشته باشد، تحلیل عکس هم کار می‌کند.', env, mainKeyboard(true), 'HTML');
 } catch (e) {
 // جریان در همین قدم می‌ماند تا کاربر نام مدل دیگری بفرستد
 await sendMessage(chatId,
 `❌ تست اتصال ناموفق بود:\n${e.message}\n\n` +
-'نام مدل دیگری بفرست، یا اگر Base URL یا کلید مشکل داره «' + BTN.cancel + '» را بزن و از اول شروع کن.', env, cancelKeyboard());
+'یک نام مدل دیگر بفرست، یا اگر سرویس/کلید مشکل دارد «' + BTN.cancel + '» را بزن و از اول شروع کن.', env, cancelKeyboard());
 }
 return true;
 }
@@ -832,49 +1001,298 @@ return true;
 return false;
 }
 
-// =============== موتور هوش مصنوعی (سازگار با OpenAI API) ===============
+// =============== موتور هوش مصنوعی (OpenAI-compatible + Anthropic + Gemini) ===============
+
+function normalizeBaseUrl(url) {
+let u = String(url || '').trim().replace(/\/+$/, '');
+u = u.replace(/\/chat\/completions$/i, '').replace(/\/+$/, '');
+return u;
+}
+
+function makeAIError(data, status) {
+const rawMsg = data?.error?.message || data?.message || (typeof data?.error === 'string' ? data.error : '');
+const err = new Error(rawMsg || `خطای سرویس هوش مصنوعی (کد ${status})`);
+err.status = status;
+return err;
+}
+
+// ساخت اتصال مؤثر: اول اتصال شخصی کاربر، بعد اتصال کلی پنل ادمین. هیچ پیش‌فرضی نیست.
+async function resolveConn(env, settings, options) {
+if (options.conn) {
+const c = options.conn;
+const pdef = AI_PROVIDERS[c.provider] || AI_PROVIDERS.custom;
+return { provider: c.provider || 'custom', type: pdef.type || 'openai', base_url: normalizeBaseUrl(c.base_url), api_key: c.api_key || '', model: c.model };
+}
+const userConn = options.userId ? await getUserAIConn(options.userId, env) : null;
+if (userConn) {
+const pdef = AI_PROVIDERS[userConn.provider] || AI_PROVIDERS.custom;
+return { provider: userConn.provider || 'custom', type: pdef.type || 'openai', base_url: normalizeBaseUrl(userConn.base_url), api_key: userConn.api_key || '', model: userConn.model };
+}
+if (settings?.ai_api_key && settings?.ai_model && settings?.ai_base_url) {
+const pdef = AI_PROVIDERS[settings.ai_provider] || AI_PROVIDERS.custom;
+return { provider: settings.ai_provider || 'custom', type: pdef.type || 'openai', base_url: normalizeBaseUrl(settings.ai_base_url), api_key: settings.ai_api_key, model: options.model || settings.ai_model };
+}
+return null;
+}
 
 async function callAI(messages, env, options = {}) {
 const settings = await getSettingsData(env);
-// اولویت مدل: اتصال شخصی کاربر → پنل ادمین → متغیر محیطی → پیش‌فرض پروژه
-const userConn = options.userId ? await getUserAIConn(options.userId, env) : null;
-const apiKey = userConn?.api_key || settings.ai_api_key || env.OPENAI_API_KEY || '';
-const baseUrl = (userConn?.base_url || settings.ai_base_url || env.OPENAI_BASE_URL || DEFAULT_AI_BASE_URL).replace(/\/+$/, '');
-const model = userConn?.model || options.model || settings.ai_model || DEFAULT_AI_MODEL;
+const conn = await resolveConn(env, settings, options);
+if (!conn) {
+throw new Error('هیچ اتصال هوش مصنوعی تنظیم نشده. با /ai یک مدل وصل کن (سرویس، کلید خودت و نام مدل).');
+}
+if (!conn.base_url) throw new Error('Base URL تنظیم نشده.');
+if (!conn.model) throw new Error('نام مدل تنظیم نشده.');
+const pdef = AI_PROVIDERS[conn.provider] || AI_PROVIDERS.custom;
+if (pdef.needs_key && !conn.api_key) throw new Error('برای این سرویس کلید API لازم است.');
 
-if (!apiKey) {
-throw new Error('کلید API هوش مصنوعی تنظیم نشده. ادمین از پنل (تب هوش مصنوعی) وارد کند، یا خودت با دستور /ai مدل شخصی‌ات را وصل کن.');
+if (conn.type === 'anthropic') return await callAnthropic(conn, messages, options);
+if (conn.type === 'gemini') return await callGemini(conn, messages, options);
+return await callOpenAICompatible(conn, messages, options);
 }
 
-const res = await fetch(`${baseUrl}/chat/completions`, {
-method: 'POST',
-headers: {
-'Content-Type': 'application/json',
-'Authorization': `Bearer ${apiKey}`
-},
-body: JSON.stringify({
-model: model,
+// ---------- OpenAI-compatible (OpenAI، OpenRouter، Groq، GitHub Models، Cloudflare، DeepSeek، Mistral، xAI، Ollama، سفارشی) ----------
+async function callOpenAICompatible(conn, messages, options = {}) {
+const headers = { 'Content-Type': 'application/json' };
+if (conn.api_key) headers['Authorization'] = `Bearer ${conn.api_key}`;
+const body = {
+model: conn.model,
 messages: messages,
 temperature: options.temperature ?? 0.5,
 max_tokens: options.max_tokens || 3000,
 ...(options.tools ? { tools: options.tools, tool_choice: 'auto' } : {})
-})
+};
+const doFetch = async (b) => {
+const res = await fetch(`${conn.base_url}/chat/completions`, {
+method: 'POST',
+headers,
+body: JSON.stringify(b)
 });
-
 const data = await res.json().catch(() => ({}));
-if (!res.ok) {
-const err = new Error(data.error?.message || data.message || `خطای سرویس هوش مصنوعی (کد ${res.status})`);
-err.status = res.status;
-throw err;
+return { res, data };
+};
+let { res, data } = await doFetch(body);
+
+// بعضی مدل‌های استدلالی (o1/o3/gpt-5) پارامترهای temperature/max_tokens را قبول نمی‌کنند
+if (!res.ok && res.status === 400) {
+const em = String(data?.error?.message || data?.message || '').toLowerCase();
+if (/temperature|max_tokens|max_completion|unsupported parameter|unknown parameter/.test(em)) {
+const retryBody = { ...body };
+delete retryBody.temperature;
+if (retryBody.max_tokens) { retryBody.max_completion_tokens = retryBody.max_tokens; delete retryBody.max_tokens; }
+({ res, data } = await doFetch(retryBody));
 }
+}
+
+if (!res.ok) throw makeAIError(data, res.status);
 
 const message = data.choices?.[0]?.message;
-// حالت raw: کل پیام (شامل tool_calls) برگردانده می‌شود
 if (options.raw) {
 if (!message) throw new Error('پاسخی از هوش مصنوعی دریافت نشد');
-return message;
+return { role: 'assistant', content: message.content ?? '', tool_calls: message.tool_calls };
 }
 const content = message?.content;
+if (!content) throw new Error('پاسخی از هوش مصنوعی دریافت نشد');
+return content;
+}
+
+// ---------- Anthropic (Claude) رسمی ----------
+function parseDataUrl(url) {
+const m = /^data:([^;]+);base64,(.+)$/s.exec(url || '');
+return m ? { mime: m[1], data: m[2] } : null;
+}
+
+function toAnthropicMessages(messages) {
+let system = '';
+const out = [];
+const push = (role, blocks) => {
+const last = out[out.length - 1];
+if (last && last.role === role) {
+if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
+last.content = last.content.concat(blocks);
+} else {
+out.push({ role, content: blocks });
+}
+};
+for (const m of messages) {
+if (m.role === 'system') {
+system += (system ? '\n\n' : '') + (typeof m.content === 'string' ? m.content : '');
+continue;
+}
+if (m.role === 'user') {
+if (typeof m.content === 'string') {
+push('user', [{ type: 'text', text: m.content || ' ' }]);
+} else {
+const blocks = [];
+for (const part of (m.content || [])) {
+if (part.type === 'text') blocks.push({ type: 'text', text: part.text || '' });
+else if (part.type === 'image_url') {
+const img = parseDataUrl(part.image_url?.url);
+if (img) blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.data } });
+}
+}
+if (!blocks.length) blocks.push({ type: 'text', text: ' ' });
+push('user', blocks);
+}
+} else if (m.role === 'assistant') {
+const blocks = [];
+if (m.content) blocks.push({ type: 'text', text: m.content });
+for (const tc of (m.tool_calls || [])) {
+let input = {};
+try { input = JSON.parse(tc.function?.arguments || '{}'); } catch (e) {}
+blocks.push({ type: 'tool_use', id: tc.id, name: tc.function?.name, input });
+}
+if (blocks.length) push('assistant', blocks);
+} else if (m.role === 'tool') {
+push('user', [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: String(m.content ?? '') }]);
+}
+}
+return { system, messages: out };
+}
+
+async function callAnthropic(conn, messages, options = {}) {
+const { system, messages: am } = toAnthropicMessages(messages);
+const body = {
+model: conn.model,
+max_tokens: options.max_tokens || 3000,
+temperature: options.temperature ?? 0.5,
+messages: am
+};
+if (system) body.system = system;
+if (options.tools) {
+body.tools = options.tools.map(t => ({
+name: t.function.name,
+description: t.function.description,
+input_schema: t.function.parameters || { type: 'object', properties: {} }
+}));
+}
+const res = await fetch(`${conn.base_url}/messages`, {
+method: 'POST',
+headers: {
+'Content-Type': 'application/json',
+'x-api-key': conn.api_key,
+'anthropic-version': '2023-06-01'
+},
+body: JSON.stringify(body)
+});
+const data = await res.json().catch(() => ({}));
+if (!res.ok) throw makeAIError(data, res.status);
+const blocks = Array.isArray(data.content) ? data.content : [];
+let content = '';
+const tool_calls = [];
+for (const b of blocks) {
+if (b.type === 'text') content += b.text || '';
+else if (b.type === 'tool_use') {
+tool_calls.push({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input || {}) } });
+}
+}
+const message = { role: 'assistant', content, tool_calls: tool_calls.length ? tool_calls : undefined };
+if (options.raw) {
+if (!content && !tool_calls.length) throw new Error('پاسخی از هوش مصنوعی دریافت نشد');
+return message;
+}
+if (!content) throw new Error('پاسخی از هوش مصنوعی دریافت نشد');
+return content;
+}
+
+// ---------- Google Gemini رسمی ----------
+function toGeminiContents(messages) {
+let systemText = '';
+const contents = [];
+const callNames = {};
+const push = (role, parts) => {
+const last = contents[contents.length - 1];
+if (last && last.role === role) last.parts = last.parts.concat(parts);
+else contents.push({ role, parts });
+};
+for (const m of messages) {
+if (m.role === 'system') {
+systemText += (systemText ? '\n\n' : '') + (typeof m.content === 'string' ? m.content : '');
+continue;
+}
+if (m.role === 'user') {
+const parts = [];
+if (typeof m.content === 'string') {
+parts.push({ text: m.content || ' ' });
+} else {
+for (const p of (m.content || [])) {
+if (p.type === 'text') parts.push({ text: p.text || '' });
+else if (p.type === 'image_url') {
+const img = parseDataUrl(p.image_url?.url);
+if (img) parts.push({ inline_data: { mime_type: img.mime, data: img.data } });
+}
+}
+}
+if (!parts.length) parts.push({ text: ' ' });
+push('user', parts);
+} else if (m.role === 'assistant') {
+const parts = [];
+if (m.content) parts.push({ text: m.content });
+for (const tc of (m.tool_calls || [])) {
+let args = {};
+try { args = JSON.parse(tc.function?.arguments || '{}'); } catch (e) {}
+callNames[tc.id] = tc.function?.name;
+parts.push({ functionCall: { name: tc.function?.name, args } });
+}
+if (parts.length) push('model', parts);
+} else if (m.role === 'tool') {
+let responseObj;
+try {
+responseObj = JSON.parse(String(m.content ?? ''));
+if (typeof responseObj !== 'object' || responseObj === null || Array.isArray(responseObj)) responseObj = { result: responseObj };
+} catch (e) { responseObj = { result: String(m.content ?? '') }; }
+push('user', [{ functionResponse: { name: callNames[m.tool_call_id] || 'tool', response: responseObj } }]);
+}
+}
+return { systemText, contents };
+}
+
+async function callGemini(conn, messages, options = {}) {
+const { systemText, contents } = toGeminiContents(messages);
+const body = {
+contents,
+generationConfig: {
+temperature: options.temperature ?? 0.5,
+maxOutputTokens: options.max_tokens || 3000
+}
+};
+if (systemText) body.systemInstruction = { parts: [{ text: systemText }] };
+if (options.tools) {
+body.tools = [{
+functionDeclarations: options.tools.map(t => ({
+name: t.function.name,
+description: t.function.description,
+parameters: t.function.parameters || { type: 'object', properties: {} }
+}))
+}];
+}
+const url = `${conn.base_url}/models/${encodeURIComponent(conn.model)}:generateContent`;
+const res = await fetch(url, {
+method: 'POST',
+headers: { 'Content-Type': 'application/json', 'x-goog-api-key': conn.api_key },
+body: JSON.stringify(body)
+});
+const data = await res.json().catch(() => ({}));
+if (!res.ok) throw makeAIError(data, res.status);
+const candidate = data.candidates?.[0];
+const parts = candidate?.content?.parts || [];
+let content = '';
+const tool_calls = [];
+for (const part of parts) {
+if (part.text) content += part.text;
+if (part.functionCall) {
+tool_calls.push({
+id: `call_${tool_calls.length}_${Date.now()}`,
+type: 'function',
+function: { name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}) }
+});
+}
+}
+if (!content && !tool_calls.length) {
+const blocked = data.promptFeedback?.blockReason || candidate?.finishReason;
+throw new Error('پاسخی از هوش مصنوعی دریافت نشد' + (blocked ? ` (${blocked})` : ''));
+}
+if (options.raw) return { role: 'assistant', content, tool_calls: tool_calls.length ? tool_calls : undefined };
 if (!content) throw new Error('پاسخی از هوش مصنوعی دریافت نشد');
 return content;
 }
@@ -884,15 +1302,13 @@ try {
 const reply = await callAI(
 [{ role: 'user', content: 'Reply with exactly: OK' }],
 env,
-{ max_tokens: 10 }
+{ max_tokens: 16 }
 );
 return jsonResponse({ ok: true, message: 'اتصال موفق! پاسخ مدل: ' + String(reply).trim().substring(0, 60) });
 } catch (e) {
 return jsonResponse({ ok: false, message: e.message });
 }
 }
-
-
 
 // =============== حافظه گفتگو و ضد‌تکرار (D1) ===============
 
@@ -987,11 +1403,358 @@ await ensureSchema(env);
 await env.DB.prepare('DELETE FROM chat_history WHERE chat_id = ?').bind(chatId).run();
 }
 
+// =============== اجرای کد (سندباکس آنلاین) ===============
+// کد در یک سندباکس عمومی (Judge0 CE) اجرا می‌شود و خروجی/خطا برمی‌گردد.
+const JUDGE0_URL = 'https://ce.judge0.com/submissions?base64_encoded=false&wait=true';
+const JUDGE0_LANGS = {
+python: 71, python3: 71, py: 71,
+javascript: 63, js: 63, node: 63, nodejs: 63, typescript: 74, ts: 74,
+java: 62, c: 50, cpp: 54, 'c++': 54, cxx: 54, csharp: 51, 'c#': 51, cs: 51,
+go: 60, golang: 60, rust: 73, rs: 73, php: 68, ruby: 72, rb: 72,
+bash: 46, sh: 46, shell: 46, kotlin: 78, kt: 78, swift: 83, r: 80,
+sql: 82, sqlite: 82, lua: 64
+};
+
+function normalizeRunLanguage(lang) {
+const l = String(lang || '').trim().toLowerCase();
+return JUDGE0_LANGS[l] ? l : null;
+}
+
+function guessLanguage(code) {
+const d = detectLanguage(code);
+if (d === 'Python') return 'python';
+if (d === 'JavaScript') return 'javascript';
+if (d === 'Java') return 'java';
+if (d === 'PHP') return 'php';
+if (d === 'C/C++') return /iostream|std::|cout|cin/.test(code) ? 'cpp' : 'c';
+return null;
+}
+
+// پیدا کردن اولین کد قابل اجرا در یک متن (بلوک ``` یا خود متن)
+function extractRunnableCode(text) {
+const src = String(text || '');
+const re = /```([\w+#.-]*)[ \t]*\n([\s\S]*?)```/g;
+let m;
+while ((m = re.exec(src))) {
+const tag = (m[1] || '').toLowerCase();
+const code = m[2].trim();
+if (!code) continue;
+let lang = tag ? normalizeRunLanguage(tag) : null;
+if (!lang && tag && !['html', 'css', 'json', 'markdown', 'md', 'txt', 'yaml', 'yml', 'xml', 'diff', 'log'].includes(tag)) continue;
+if (!lang) lang = guessLanguage(code);
+if (lang) return { language: lang, code };
+}
+if (!/```/.test(src)) {
+const lang = guessLanguage(src);
+if (lang) return { language: lang, code: src.trim() };
+}
+return null;
+}
+
+function trimRunOutput(s, max = 3000) {
+s = String(s || '');
+return s.length > max ? s.slice(0, max) + '\n... [کوتاه شد]' : s;
+}
+
+async function runCodeInSandbox({ language, code, stdin = '' }) {
+const id = JUDGE0_LANGS[String(language || '').toLowerCase()];
+if (!id) throw new Error(`زبان «${language}» برای اجرا پشتیبانی نمی‌شود`);
+const controller = new AbortController();
+const timer = setTimeout(() => controller.abort(), 30000);
+try {
+const res = await fetch(JUDGE0_URL, {
+method: 'POST',
+headers: { 'Content-Type': 'application/json' },
+body: JSON.stringify({ source_code: code, language_id: id, stdin: stdin || undefined, cpu_time_limit: 10, wall_time_limit: 15 }),
+signal: controller.signal
+});
+const data = await res.json().catch(() => ({}));
+if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+const sid = data.status?.id;
+return {
+language,
+status: data.status?.description || 'نامشخص',
+ok: sid === 3 || sid === 4,
+stdout: data.stdout || '',
+stderr: data.stderr || '',
+compile: data.compile_output || '',
+time: data.time || ''
+};
+} finally {
+clearTimeout(timer);
+}
+}
+
+function formatRunResult(r, language) {
+const head = r.ok ? '✅ اجرا شد' : `⚠️ ${r.status}`;
+let out = `▶️ <b>${escapeHtml(language || r.language)}</b> — ${escapeHtml(head)}${r.time ? ` (${escapeHtml(r.time)} ثانیه)` : ''}\n\n`;
+if (r.compile) out += `<b>خطای کامپایل:</b>\n<pre>${escapeHtml(trimRunOutput(r.compile))}</pre>\n`;
+if (r.stdout) out += `<b>خروجی:</b>\n<pre>${escapeHtml(trimRunOutput(r.stdout))}</pre>\n`;
+if (r.stderr) out += `<b>خطا:</b>\n<pre>${escapeHtml(trimRunOutput(r.stderr))}</pre>\n`;
+if (!r.compile && !r.stdout && !r.stderr) out += '(خروجی نداشت)';
+return out.trim();
+}
+
+// دستور /run — اجرای کد یا اجرای کد پیام ریپلای‌شده
+async function handleRunCommand(chatId, userId, text, message, env) {
+const body = text.replace(/^\/run(@\S+)?\s*/i, '').trim();
+const replied = message?.reply_to_message?.text || message?.reply_to_message?.caption || '';
+const repliedCode = replied ? extractRunnableCode(replied) : null;
+let code = '', lang = null;
+
+if (body) {
+const onlyLang = body.toLowerCase().match(/^([\w+#]+)$/);
+if (onlyLang && JUDGE0_LANGS[onlyLang[1]] && repliedCode) {
+code = repliedCode.code; lang = onlyLang[1];
+} else {
+const m = body.match(/^(python3?|py|js|javascript|node|ts|typescript|java|cpp|c\+\+|c|cs|csharp|c#|go|rust|php|ruby|bash|sh|shell|kotlin|swift|r|sql|lua)\s+([\s\S]+)$/i);
+if (m && JUDGE0_LANGS[m[1].toLowerCase()]) {
+lang = m[1].toLowerCase(); code = m[2].trim();
+} else {
+const fence = extractRunnableCode(body);
+if (fence) { lang = fence.language; code = fence.code; }
+else { code = body; lang = guessLanguage(code) || 'python'; }
+}
+}
+} else if (repliedCode) {
+code = repliedCode.code; lang = repliedCode.language;
+}
+
+if (!code) {
+await sendMessage(chatId,
+'🧪 <b>اجرای کد</b>\n\n' +
+'سه راه داری:\n' +
+'• /run python print(2+2) → زبان + کد در یک خط\n' +
+'• کد رو تو بلوک ``` بنویس و بعدش /run بزن\n' +
+'• روی پیامی که کد داره ریپلای کن و /run بزن\n\n' +
+'زبان‌ها: python، javascript، typescript، java (کلاس اصلی Main)، c، cpp، csharp، go، rust، php، ruby، bash، kotlin، swift، r، sql، lua',
+env, null, 'HTML');
+return;
+}
+
+await sendChatAction(chatId, 'typing', env);
+await sendMessage(chatId, `⏳ در حال اجرای کد ${lang}...`, env);
+try {
+const r = await runCodeInSandbox({ language: lang, code });
+await incrementStat('total_runs', env);
+await sendMessage(chatId, formatRunResult(r, lang), env, null, 'HTML');
+} catch (e) {
+await sendMessage(chatId, '❌ اجرای کد ناموفق بود: ' + e.message, env);
+}
+}
+
+// =============== دکمه‌های سریع زیر جواب‌های هوش مصنوعی ===============
+function answersKey(chatId) { return `answers:${chatId}`; }
+
+async function saveAnswer(chatId, text, env) {
+let list = [];
+try {
+const raw = await env.STATS.get(answersKey(chatId));
+if (raw) list = JSON.parse(raw);
+} catch (e) { list = []; }
+if (!Array.isArray(list)) list = [];
+const id = Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 4);
+list.push({ id, text: String(text).slice(0, 20000), ts: Date.now() });
+list = list.slice(-8);
+await env.STATS.put(answersKey(chatId), JSON.stringify(list), { expirationTtl: 24 * 3600 });
+return id;
+}
+
+async function getAnswer(chatId, id, env) {
+try {
+const raw = await env.STATS.get(answersKey(chatId));
+const list = raw ? JSON.parse(raw) : [];
+if (!Array.isArray(list)) return null;
+return list.find(a => a.id === id) || null;
+} catch (e) { return null; }
+}
+
+function quickKeyboard(id, hasCode) {
+const rows = [];
+if (hasCode) rows.push([{ text: '▶️ اجرای کد', callback_data: `qa|${id}|run` }]);
+rows.push([{ text: '✏️ بیشتر توضیح بده', callback_data: `qa|${id}|explain` }, { text: '🔁 نسخه بهتر بده', callback_data: `qa|${id}|improve` }]);
+rows.push([{ text: '🐞 باگ‌هاش رو پیدا کن', callback_data: `qa|${id}|debug` }]);
+return rows;
+}
+
+// ارسال جواب همراه دکمه‌های سریع (روی آخرین بخش پیام)
+async function sendAnswerWithQuickButtons(chatId, text, env) {
+let id = null;
+try { id = await saveAnswer(chatId, text, env); } catch (e) { console.error('saveAnswer', e); }
+const hasCode = !!extractRunnableCode(text);
+const kb = id ? quickKeyboard(id, hasCode) : null;
+const chunks = splitMessage(String(text), 3500);
+for (let i = 0; i < chunks.length; i++) {
+await sendFormatted(chatId, chunks[i], env, i === chunks.length - 1 ? kb : null);
+}
+}
+
+async function handleQuickAction(chatId, userId, id, act, env) {
+const ans = await getAnswer(chatId, id, env);
+if (!ans) {
+await sendMessage(chatId, 'این جواب دیگه در دسترس نیست. دوباره سوالت رو بپرس تا جواب جدید بسازم.', env);
+return;
+}
+if (act === 'run') {
+const c = extractRunnableCode(ans.text);
+if (!c) {
+await sendMessage(chatId, 'توی این جواب کد قابل اجرایی پیدا نکردم. کد رو به‌صورت بلوک ``` بده یا از /run استفاده کن.', env);
+return;
+}
+await sendMessage(chatId, `⏳ در حال اجرای کد ${c.language}...`, env);
+try {
+const r = await runCodeInSandbox({ language: c.language, code: c.code });
+await incrementStat('total_runs', env);
+await sendMessage(chatId, formatRunResult(r, c.language), env, null, 'HTML');
+} catch (e) {
+await sendMessage(chatId, '❌ اجرای کد ناموفق بود: ' + e.message, env);
+}
+return;
+}
+const settings = await getSettingsData(env);
+if (!(await hasAnyAI(userId, env, settings))) {
+await sendMessage(chatId, 'اول با /ai مدلت رو وصل کن.', env);
+return;
+}
+const prompts = {
+explain: 'درباره جواب قبلی‌ات بیشتر توضیح بده. ساده و کامل بنویس.',
+improve: 'نسخه بهتر، کامل‌تر و تمیزتری از جواب قبلی بده.',
+debug: 'جواب و کد قبلی رو بررسی کن، باگ‌هاش رو پیدا کن و اصلاح‌شده‌اش رو بده.'
+};
+await handleText(chatId, userId, prompts[act] || prompts.explain, env);
+}
+
+// =============== پوش و PR با یک دستور (/push و /pr) ===============
+function lastRepoKey(chatId) { return `last_repo:${chatId}`; }
+
+async function wsFilesForPush(chatId, env) {
+const ws = await getWorkspace(chatId, env);
+const files = ws.files
+.filter(f => !ZIP_SECRET_FILES.test(f.path) && !WS_SKIP_DIRS.test(f.path))
+.map(f => ({ path: f.path, text: f.text, b64: f.b64 }));
+return { ws, files };
+}
+
+async function handlePushCommand(chatId, userId, args, env) {
+const token = await getGithubToken(userId, env);
+if (!token) {
+await sendMessage(chatId, '🐙 اول گیت‌هاب رو وصل کن: /github <توکن>', env);
+return;
+}
+const { ws, files } = await wsFilesForPush(chatId, env);
+if (!files.length) {
+await sendMessage(chatId, 'فضای کار خالیه. اول یه فایل یا ZIP بفرست تا بعد پوشش کنم.', env);
+return;
+}
+if (!args.length) {
+await sendMessage(chatId, '📤 شکل استفاده:\n/push <اسم ریپو> [پیام کامیت]\nمثلا: /push my-app اصلاح باگ لاگین\nاگه ریپو نباشه، خصوصی ساخته می‌شه.', env);
+return;
+}
+const repoArg = args[0];
+const commitMsg = args.slice(1).join(' ') || 'Upload project files';
+const ctx = { env, chatId, userId, token, login: null };
+const full = await resolveRepo(token, repoArg, ctx);
+const me = ctx.login || (await githubWhoAmI(token)).login;
+const [owner, name] = full.split('/');
+
+let created = false;
+try {
+await ghRequest(token, 'GET', `/repos/${full}`);
+} catch (e) {
+if (e.status !== 404) throw e;
+const path = owner.toLowerCase() === me.toLowerCase() ? '/user/repos' : `/orgs/${encodeURIComponent(owner)}/repos`;
+await ghRequest(token, 'POST', path, { name, private: true, auto_init: false });
+created = true;
+}
+
+await sendMessage(chatId, `⏳ در حال پوش ${files.length} فایل به ${full}...`, env);
+const result = await githubPushFiles(token, full, { message: commitMsg, files });
+await env.STATS.put(lastRepoKey(chatId), full, { expirationTtl: 30 * 24 * 3600 });
+let reply = created ? `🆕 ریپوی خصوصی ${full} ساخته شد.\n` : '';
+reply += `✅ ${result.files_pushed || files.length} فایل پوش شد به ${full}`;
+if (result.note) reply += `\n(${result.note})`;
+if (result.commit_url) reply += `\n🔗 ${result.commit_url}`;
+else if (result.repo_url) reply += `\n🔗 ${result.repo_url}`;
+await sendMessage(chatId, reply, env);
+}
+
+async function handlePrCommand(chatId, userId, args, env) {
+const token = await getGithubToken(userId, env);
+if (!token) {
+await sendMessage(chatId, '🐙 اول گیت‌هاب رو وصل کن: /github <توکن>', env);
+return;
+}
+const { files } = await wsFilesForPush(chatId, env);
+if (!files.length) {
+await sendMessage(chatId, 'فضای کار خالیه. اول یه فایل یا ZIP بفرست تا بعد پوشش کنم.', env);
+return;
+}
+if (args.length < 2) {
+await sendMessage(chatId, '📤 شکل استفاده:\n/pr <اسم ریپو> <اسم برنچ> [عنوان]\nمثلا: /pr my-app fix-login اصلاح فرم لاگین\nبرنچ اگه نباشه از برنچ اصلی ساخته می‌شه.', env);
+return;
+}
+const repoArg = args[0], branch = args[1];
+const title = args.slice(2).join(' ') || 'Update from Telegram bot';
+const ctx = { env, chatId, userId, token, login: null };
+const full = await resolveRepo(token, repoArg, ctx);
+const { data: repoInfo } = await ghRequest(token, 'GET', `/repos/${full}`);
+const base = repoInfo.default_branch || 'main';
+
+await sendMessage(chatId, `⏳ در حال پوش ${files.length} فایل روی برنچ ${branch}...`, env);
+const result = await githubPushFiles(token, full, { branch, baseBranch: base, message: title, files });
+await env.STATS.put(lastRepoKey(chatId), full, { expirationTtl: 30 * 24 * 3600 });
+
+if (branch === base) {
+await sendMessage(chatId, `✅ فایل‌ها مستقیم روی برنچ اصلی (${base}) پوش شد؛ چون روی خود برنچ اصلیه، PR لازم نیست.\n🔗 ${result.commit_url || result.repo_url}`, env);
+return;
+}
+let pr = null, prErr = '';
+try {
+const r = await ghRequest(token, 'POST', `/repos/${full}/pulls`, { title, head: branch, base, body: 'ساخته‌شده با ربات تلگرام' });
+pr = r.data;
+} catch (e) {
+prErr = e.message;
+}
+if (pr) {
+await sendMessage(chatId, `✅ برنچ ${branch} پوش شد و Pull Request ساخته شد.\n🔗 ${pr.html_url}`, env);
+} else {
+await sendMessage(chatId, `✅ برنچ ${branch} پوش شد، ولی ساخت PR انجام نشد: ${prErr}`, env);
+}
+}
+
+// =============== نمایش حالت پروژه (/project) ===============
+async function sendProjectList(chatId, env) {
+const info = await projectListInfo(chatId, env);
+const ws = await getWorkspace(chatId, env);
+let msg = '📁 <b>حالت پروژه</b>\n\n';
+if (info.active) {
+const total = ws.files.reduce((a, f) => a + (f.size || 0), 0);
+msg += `پروژه فعال: <b>${escapeHtml(info.active)}</b> — ${ws.files.length} فایل (${formatSizeClient(total)})\n\n`;
+} else {
+msg += 'الان پروژه فعالی نداری. فایل‌ها و ZIPها تو فضای کار ذخیره می‌شن.\n\n';
+}
+if (info.list.length) {
+msg += '<b>پروژه‌ها:</b>\n';
+msg += info.list.map(p => `• ${p.active ? '✅ ' : ''}${escapeHtml(p.name)} — ${p.files} فایل`).join('\n') + '\n\n';
+}
+msg += '<b>دستورها:</b>\n' +
+'/project new &lt;اسم&gt; — ساخت پروژه جدید و فعال کردنش\n' +
+'/project use &lt;اسم&gt; — فعال کردن پروژه (فایل‌هاش برمی‌گرده)\n' +
+'/project del &lt;اسم&gt; — حذف پروژه\n\n' +
+'هر فایل و ویرایشی تو پروژه فعال خودکار ذخیره می‌شه.';
+await sendMessage(chatId, msg, env, null, 'HTML');
+}
+
 // =============== مدیریت پیام‌های تلگرام ===============
 
 async function handleUpdate(update, env) {
 // دکمه‌های شیشه‌ای (inline) — منوی هوش مصنوعی شخصی
 if (update.callback_query) {
+const cbUser = update.callback_query.from?.id;
+if (cbUser) {
+const ownerId = await claimOwnerIfNeeded(cbUser, env);
+if (String(cbUser) !== String(ownerId)) return;
+}
 await handleCallbackQuery(update.callback_query, env);
 return;
 }
@@ -1008,6 +1771,13 @@ const document = update.message.document;
 const messageId = update.message.message_id;
 
 try {
+// ربات خصوصی است: اولین پیام‌دهنده صاحب و ادمین ربات می‌شود و بقیه راه داده نمی‌شوند
+const ownerId = await claimOwnerIfNeeded(userId, env);
+if (String(userId) !== String(ownerId)) {
+await sendMessage(chatId, '⛔️ این ربات خصوصی است.', env);
+return;
+}
+
 await saveUser(userId, username, chatId, env);
 
 await incrementStat('total_messages', env);
@@ -1018,8 +1788,10 @@ await incrementStat('total_files', env);
 } else if (document) {
 await handleDocument(chatId, document, caption, env, userId);
 await incrementStat('total_files', env);
+} else if (/^\/run(@\S+)?(\s|$)/i.test(text)) {
+await handleRunCommand(chatId, userId, text, update.message, env);
 } else if (text.startsWith('/')) {
-await handleCommand(chatId, userId, text, env, messageId);
+await handleCommand(chatId, userId, text, env, messageId, update.message);
 } else if (looksLikeGithubToken(text)) {
 // کاربر توکن را بدون دستور فرستاده
 await saveGithubTokenFromChat(chatId, userId, text.trim(), env, messageId);
@@ -1037,7 +1809,7 @@ await sendMessage(chatId, `❌ خطا: ${error.message}`, env);
 }
 
 // دستورات
-async function handleCommand(chatId, userId, text, env, messageId) {
+async function handleCommand(chatId, userId, text, env, messageId, message = null) {
 const parts = text.trim().split(/\s+/);
 const command = parts[0].toLowerCase();
 const args = parts.slice(1);
@@ -1058,23 +1830,43 @@ await sendAiMenu(chatId, userId, env);
 break;
 }
 
+case '/admin': {
+const ownerId = await getOwnerId(env);
+let msg = '🛠 <b>پنل ادمین</b>\n\n';
+if (String(userId) === String(ownerId)) msg += '👑 تو ادمین این رباتی.\n';
+msg += `آیدی تلگرام تو: <code>${userId}</code>\n\n`;
+if (env.ADMIN_SECRET) {
+msg += 'برای ورود به پنل ادمین، به آدرس <code>/admin</code> ربات برو و <code>?key=&lt;ADMIN_SECRET&gt;</code> را آخر آدرس بگذار.';
+} else {
+msg += `برای ورود به پنل ادمین، به آدرس <code>/admin</code> ربات برو و <code>?key=${escapeHtml(ownerId || String(userId))}</code> را آخر آدرس بگذار.`;
+}
+await sendMessage(chatId, msg, env, null, 'HTML');
+break;
+}
+
 case '/help': {
 let help = '📋 راهنما:\n\n' +
 '/start - شروع مجدد\n' +
 '/help - نمایش این راهنما\n' +
-'/ai - اتصال مدل هوش مصنوعی شخصی (Base URL + API Key + نام مدل)\n' +
+'/ai - اتصال هر مدل هوش مصنوعی با کلید خودت (OpenAI، Claude، Gemini، Cloudflare، GitHub Models، OpenRouter، Groq و...)\n' +
+'/admin - راهنمای ورود به پنل ادمین\n' +
 '/lang <زبان> - تنظیم زبان پیش‌فرض\n' +
-'/clear - پاک کردن حافظه گفتگو\n\n' +
+'/clear - پاک کردن حافظه گفتگو\n' +
+'/run - اجرای کد (پایتون، جاوااسکریپت، جاوا، سی، گو، راست و...) و دیدن خروجی\n' +
+'/project - حالت پروژه؛ هر پروژه فایل‌های خودش رو داره\n' +
+'/push <ریپو> [پیام] - پوش فایل‌های فضای کار به گیت‌هاب (ریپوی جدید خودکار و خصوصی ساخته می‌شه)\n' +
+'/pr <ریپو> <برنچ> [عنوان] - ساخت برنچ و Pull Request\n\n' +
 '🤖 قابلیت‌ها:\n' +
 '• ارسال کد (متنی) → دیباگ خودکار با هوش مصنوعی\n' +
 '• ارسال سوال → پاسخ از هوش مصنوعی (با حافظه گفتگو)\n' +
 '• search: عبارت → جستجوی وب\n' +
 '• 📷 ارسال اسکرین‌شات خطا → خواندن خطا از تصویر و ارائه راه‌حل\n' +
 '• 📄 ارسال فایل کد → تحلیل و دیباگ فایل\n' +
+'• ▶️ دکمه‌های سریع زیر هر جواب: اجرای کد، توضیح بیشتر، نسخه بهتر، پیدا کردن باگ\n' +
 '• 🗜️ ارسال ZIP مخزن → باز کردن و خواندن کامل کدها و پیدا کردن باگ‌ها\n' +
 '• می‌توانید زیر عکس/فایل توضیح یا سوال خود را بنویسید (Caption)\n\n' +
-'🧠 هوش مصنوعی شخصی:\n' +
-'اگر به مدل پولی یا رایگان دسترسی داری، با /ai یا دکمه‌های ربات وصلش کن تا همه قابلیت‌ها با مدل خودت کار کنه.\n\n' +
+'🧠 هوش مصنوعی:\n' +
+'هیچ کلید پیش‌فرضی وجود ندارد. با /ai سرویس و مدل دلخواهت را با کلید خودت وصل کن تا همه قابلیت‌ها با همان کار کنند.\n\n' +
 '🐙 گیت‌هاب:\n' +
 '/github <توکن> - وصل کردن گیت‌هاب (پیام توکن خودکار پاک می‌شود)\n' +
 '/github - وضعیت اتصال\n' +
@@ -1083,7 +1875,7 @@ let help = '📋 راهنما:\n\n' +
 '/workspace_clear - خالی کردن فضای کار\n' +
 'بعد از وصل شدن، کافیه طبیعی بگی؛ مثلاً: «این ZIP رو تو یه ریپو خصوصی جدید به اسم my-app پوش کن»';
 if (!(await hasAnyAI(userId, env, settings))) {
-help += '\n\n⚠️ هوش مصنوعی هنوز تنظیم نشده است! می‌توانید با /ai مدل شخصی خودتان را وصل کنید.';
+help += '\n\n⚠️ هوش مصنوعی هنوز وصل نشده! با /ai مدلت را وصل کن.';
 }
 await sendMessage(chatId, help, env, aiMenuKeyboard(!!(await getUserAIConn(userId, env))));
 break;
@@ -1132,7 +1924,9 @@ await sendMessage(chatId, 'فضای کار خالیه. یه فایل ZIP یا ف
 } else {
 const total = ws.files.reduce((a, f) => a + (f.size || 0), 0);
 const list = ws.files.slice(0, 40).map(f => '- ' + f.path).join('\n');
-await sendMessage(chatId, `فضای کار: ${ws.name || 'بدون نام'} — ${ws.files.length} فایل (${formatSizeClient(total)})\n\n${list}${ws.files.length > 40 ? `\n... و ${ws.files.length - 40} فایل دیگر` : ''}`, env);
+const pidx = await getProjectIndex(chatId, env);
+const projLine = pidx.active ? `پروژه فعال: ${pidx.active}\n` : '';
+await sendMessage(chatId, `${projLine}فضای کار: ${ws.name || 'بدون نام'} — ${ws.files.length} فایل (${formatSizeClient(total)})\n\n${list}${ws.files.length > 40 ? `\n... و ${ws.files.length - 40} فایل دیگر` : ''}`, env);
 }
 break;
 }
@@ -1140,6 +1934,49 @@ break;
 case '/workspace_clear': {
 await env.STATS.delete(wsKey(chatId));
 await sendMessage(chatId, 'فضای کار خالی شد.', env);
+break;
+}
+
+case '/project':
+case '/projects': {
+const sub = (args[0] || '').toLowerCase();
+try {
+if (['new', 'جدید', 'ساخت'].includes(sub)) {
+if (args.length < 2) { await sendMessage(chatId, 'اسم پروژه رو هم بنویس. مثال:\n/project new my-app', env); break; }
+const r = await createProject(chatId, args.slice(1).join(' '), env);
+await sendMessage(chatId, r.existed ? `📁 پروژه «${r.name}» از قبل بود؛ فعالش کردم.` : `📁 پروژه «${r.name}» ساخته شد و فعال شد.\nاز الان فایل‌ها و کدهات مال همین پروژه‌ان.`, env);
+} else if (['use', 'انتخاب', 'فعال'].includes(sub)) {
+if (args.length < 2) { await sendMessage(chatId, 'اسم پروژه رو هم بنویس. مثال:\n/project use my-app', env); break; }
+const r = await useProject(chatId, args.slice(1).join(' '), env);
+await sendMessage(chatId, `📁 پروژه «${r.name}» فعال شد (${r.files} فایل).`, env);
+} else if (['del', 'delete', 'حذف'].includes(sub)) {
+if (args.length < 2) { await sendMessage(chatId, 'اسم پروژه رو هم بنویس. مثال:\n/project del my-app', env); break; }
+const r = await deleteProject(chatId, args.slice(1).join(' '), env);
+await sendMessage(chatId, `🗑 پروژه «${r.name}» حذف شد.${r.next ? ` پروژه فعال: «${r.next}»` : ''}`, env);
+} else {
+await sendProjectList(chatId, env);
+}
+} catch (e) {
+await sendMessage(chatId, '❌ ' + e.message, env);
+}
+break;
+}
+
+case '/push': {
+try {
+await handlePushCommand(chatId, userId, args, env);
+} catch (e) {
+await sendMessage(chatId, '❌ پوش ناموفق بود: ' + e.message, env);
+}
+break;
+}
+
+case '/pr': {
+try {
+await handlePrCommand(chatId, userId, args, env);
+} catch (e) {
+await sendMessage(chatId, '❌ ساخت Pull Request ناموفق بود: ' + e.message, env);
+}
 break;
 }
 
@@ -1194,7 +2031,7 @@ return;
 // ۴) بدون AI → تحلیل محلی ساده
 const report = analyzeCode(text, settings.default_language);
 await incrementStat('total_code', env);
-await sendLongMessage(chatId, report + '\n\n💡 برای دیباگ واقعی، کلید API را در پنل ادمین تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.', env);
+await sendLongMessage(chatId, report + '\n\n💡 برای دیباگ واقعی با هوش مصنوعی، با /ai مدلت را وصل کن.', env);
 }
 
 // تشخیص دقیق‌تر: کد یا لاگ خطا؟ (سوال‌های معمولی وارد پرامپت دیباگ نمی‌شوند)
@@ -1226,7 +2063,7 @@ type: 'photo'
 }));
 
 if (!(await hasAnyAI(userId, env, settings))) {
-await sendMessage(chatId, '📸 عکس ذخیره شد.\n💡 برای تحلیل عکس با هوش مصنوعی، کلید API را در پنل ادمین تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.', env);
+await sendMessage(chatId, '📸 عکس ذخیره شد.\n💡 برای تحلیل عکس با هوش مصنوعی، با /ai مدلت را وصل کن.', env);
 return;
 }
 
@@ -1241,7 +2078,7 @@ await sendLongMessage(chatId, `❌ خطا در پردازش عکس: ${error.mess
 // خواندن اسکرین‌شات با مدل بینایی (هم برای عکس معمولی، هم عکسِ ارسال‌شده به‌صورت فایل)
 async function analyzeImage(chatId, userId, buffer, mime, caption, env, settings) {
 if (!(await hasAnyAI(userId, env, settings))) {
-await sendMessage(chatId, '💡 برای تحلیل عکس، کلید API هوش مصنوعی را در پنل ادمین تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.', env);
+await sendMessage(chatId, '💡 برای تحلیل عکس با هوش مصنوعی، با /ai مدلت را وصل کن.', env);
 return;
 }
 if (buffer.byteLength > 8 * 1024 * 1024) {
@@ -1349,7 +2186,7 @@ return;
 
 if (!(await hasAnyAI(userId, env, settings))) {
 const report = analyzeCode(text, null);
-await sendLongMessage(chatId, `📄 فایل «${fileName}»:\n\n${report}\n\n💡 برای تحلیل کامل، کلید API را در پنل تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.`, env);
+await sendLongMessage(chatId, `📄 فایل «${fileName}»:\n\n${report}\n\n💡 برای تحلیل کامل، با /ai مدلت را وصل کن.`, env);
 return;
 }
 
@@ -1370,7 +2207,7 @@ await addHistory(chatId, [
 { role: 'assistant', content: reply }
 ], env, settings);
 
-await sendLongMessage(chatId, `📄 «${fileName}»:\n\n${reply}`, env);
+await sendAnswerWithQuickButtons(chatId, `📄 «${fileName}»:\n\n${reply}`, env);
 }
 
 function addLineNumbers(text) {
@@ -1459,7 +2296,7 @@ if (batches.length > 1) msg += `\n⏳ پروژه بزرگ است؛ در ${batche
 await sendMessage(chatId, msg, env);
 
 if (!(await hasAnyAI(userId, env, settings))) {
-await sendMessage(chatId, '💡 برای تحلیل محتوای پروژه، کلید API را در پنل تنظیم کنید یا با /ai مدل شخصی خودتان را وصل کنید.', env);
+await sendMessage(chatId, '💡 برای تحلیل محتوای پروژه، با /ai مدلت را وصل کن.', env);
 return;
 }
 
@@ -1478,7 +2315,7 @@ const reply = await callAI([
 replies.push(reply);
 
 const title = batches.length > 1 ? `🔍 تحلیل پروژه (بخش ${i + 1}/${batches.length}):` : '🔍 تحلیل پروژه:';
-await sendLongMessage(chatId, `${title}\n\n${reply}`, env);
+await sendAnswerWithQuickButtons(chatId, `${title}\n\n${reply}`, env);
 }
 
 await incrementStat('total_code', env);
@@ -1585,7 +2422,6 @@ return `خطا در جستجو: ${error.message}`;
 }
 }
 
-
 // =============== حالت ایجنت: ابزارها، فضای کار و گیت‌هاب ===============
 // ربات می‌تواند مثل یک دستیار واقعی با ابزارها کار انجام دهد:
 // بررسی وضعیت → انجام کار → بررسی نتیجه → گزارش کوتاه
@@ -1626,7 +2462,7 @@ async function saveGithubTokenFromChat(chatId, userId, token, env, messageId) {
 const deleted = await deleteTelegramMessage(chatId, messageId, env);
 token = (token || '').trim();
 if (!token || token.length < 20) {
-await sendMessage(chatId, 'این توکن معتبر به نظر نمیاد. این‌جوری بفرست:\n/github ghp_xxxxxxxx', env);
+await sendMessage(chatId, 'این توکن معتبر به نظر نمی‌یاد. این‌جوری بفرست:\n/github ghp_xxxxxxxx', env);
 return;
 }
 try {
@@ -1845,6 +2681,112 @@ if (total > WS_MAX_TOTAL_BYTES) throw new Error(`حجم فضای کار بیش �
 ws.updated_at = new Date().toISOString();
 // فضای کار ۷ روز نگه داشته می‌شود
 await env.STATS.put(wsKey(chatId), JSON.stringify(ws), { expirationTtl: 7 * 24 * 3600 });
+// اگر پروژه فعالی هست، فایل‌ها همان‌جا هم ذخیره می‌شوند
+await syncActiveProject(chatId, ws, env);
+}
+
+// ---------- حالت پروژه: چند پروژه نام‌دار برای هر چت، هر کدام با فایل‌های خودش ----------
+const PROJECT_TTL = 60 * 24 * 3600;
+function projIndexKey(chatId) { return `proj_index:${chatId}`; }
+function projKey(chatId, name) { return `proj:${chatId}:${name}`; }
+function cleanProjectName(name) {
+return String(name || '').trim().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
+
+async function getProjectIndex(chatId, env) {
+const raw = await env.STATS.get(projIndexKey(chatId));
+if (!raw) return { active: null, names: [] };
+try {
+const d = JSON.parse(raw);
+return { active: d.active || null, names: Array.isArray(d.names) ? d.names : [] };
+} catch (e) { return { active: null, names: [] }; }
+}
+
+async function saveProjectIndex(chatId, idx, env) {
+await env.STATS.put(projIndexKey(chatId), JSON.stringify(idx), { expirationTtl: PROJECT_TTL });
+}
+
+async function syncActiveProject(chatId, ws, env) {
+const idx = await getProjectIndex(chatId, env);
+if (!idx.active) return;
+await env.STATS.put(projKey(chatId, idx.active), JSON.stringify({ name: idx.active, files: ws.files || [], updated_at: new Date().toISOString() }), { expirationTtl: PROJECT_TTL });
+}
+
+async function saveActiveProjectNow(chatId, env) {
+const idx = await getProjectIndex(chatId, env);
+if (!idx.active) return;
+const ws = await getWorkspace(chatId, env);
+await env.STATS.put(projKey(chatId, idx.active), JSON.stringify({ name: idx.active, files: ws.files || [], updated_at: new Date().toISOString() }), { expirationTtl: PROJECT_TTL });
+}
+
+async function createProject(chatId, name, env) {
+name = cleanProjectName(name);
+if (!name) throw new Error('اسم پروژه معتبر نیست');
+const idx = await getProjectIndex(chatId, env);
+if (idx.names.includes(name)) {
+await useProject(chatId, name, env);
+return { name, existed: true };
+}
+await saveActiveProjectNow(chatId, env);
+idx.names.push(name);
+idx.active = name;
+await saveProjectIndex(chatId, idx, env);
+await putWorkspace(chatId, { name, files: [] }, env);
+return { name, existed: false };
+}
+
+async function useProject(chatId, name, env) {
+name = cleanProjectName(name);
+const idx = await getProjectIndex(chatId, env);
+if (!idx.names.includes(name)) throw new Error(`پروژه «${name}» وجود ندارد.`);
+await saveActiveProjectNow(chatId, env);
+idx.active = name;
+await saveProjectIndex(chatId, idx, env);
+let proj = { name, files: [] };
+try {
+const raw = await env.STATS.get(projKey(chatId, name));
+if (raw) proj = JSON.parse(raw);
+} catch (e) {}
+await putWorkspace(chatId, { name, files: proj.files || [] }, env);
+return { name, files: (proj.files || []).length };
+}
+
+async function deleteProject(chatId, name, env) {
+name = cleanProjectName(name);
+const idx = await getProjectIndex(chatId, env);
+if (!idx.names.includes(name)) throw new Error(`پروژه «${name}» وجود ندارد.`);
+idx.names = idx.names.filter(n => n !== name);
+await env.STATS.delete(projKey(chatId, name));
+if (idx.active === name) {
+idx.active = idx.names[0] || null;
+await saveProjectIndex(chatId, idx, env);
+if (idx.active) {
+const r = await useProject(chatId, idx.active, env);
+return { name, next: idx.active, files: r.files };
+}
+await putWorkspace(chatId, { name: '', files: [] }, env);
+return { name, next: null };
+}
+await saveProjectIndex(chatId, idx, env);
+return { name, next: idx.active };
+}
+
+async function projectListInfo(chatId, env) {
+const idx = await getProjectIndex(chatId, env);
+const out = [];
+for (const n of idx.names) {
+let files = 0, bytes = 0;
+try {
+const raw = await env.STATS.get(projKey(chatId, n));
+if (raw) {
+const p = JSON.parse(raw);
+files = (p.files || []).length;
+bytes = (p.files || []).reduce((a, f) => a + (f.size || 0), 0);
+}
+} catch (e) {}
+out.push({ name: n, active: n === idx.active, files, bytes });
+}
+return { active: idx.active, list: out };
 }
 
 function bytesToWsFile(path, bytes) {
@@ -1872,7 +2814,18 @@ if (!path) continue;
 files.push(bytesToWsFile(path, f.content));
 bytes += f.content.byteLength;
 }
-await putWorkspace(chatId, { name: fileName.replace(/\.zip$/i, ''), files }, env);
+const pname = cleanProjectName(fileName.replace(/\.zip$/i, '')) || 'project';
+await putWorkspace(chatId, { name: pname, files }, env);
+// اگر هنوز پروژه فعالی نبود، یک پروژه هم‌نام با ZIP بساز و فعالش کن
+try {
+const idx = await getProjectIndex(chatId, env);
+if (!idx.active) {
+if (!idx.names.includes(pname)) idx.names.push(pname);
+idx.active = pname;
+await saveProjectIndex(chatId, idx, env);
+await syncActiveProject(chatId, { files }, env);
+}
+} catch (e) { console.error('project auto', e); }
 return { count: files.length, skipped, bytes };
 }
 
@@ -1977,7 +2930,27 @@ parameters: { type: 'object', properties: { path: { type: 'string' } }, required
 { type: 'function', function: {
 name: 'web_search',
 description: 'جستجوی ساده وب (DuckDuckGo) برای اطلاعات عمومی.',
-parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } }
+parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+{ type: 'function', function: {
+name: 'run_code',
+description: 'اجرای کد در سندباکس آنلاین و برگرداندن خروجی و خطا. برای تست کدهای نوشته‌شده یا جواب دادن به سوال «این کد چی چاپ می‌کنه؟». زبان‌ها: python، javascript، typescript، java (کلاس اصلی باید Main باشد)، c، cpp، csharp، go، rust، php، ruby، bash، kotlin، swift، r، sql، lua.',
+parameters: { type: 'object', properties: {
+language: { type: 'string', description: 'زبان کد، مثل python یا javascript' },
+code: { type: 'string', description: 'کد کامل و قابل اجرا' },
+stdin: { type: 'string', description: 'ورودی استاندارد (اختیاری)' }
+}, required: ['language', 'code'] } } },
+{ type: 'function', function: {
+name: 'project_list',
+description: 'فهرست پروژه‌های کاربر و پروژه فعال (در حالت پروژه هر پروژه فایل‌های خودش را دارد).',
+parameters: { type: 'object', properties: {} } } },
+{ type: 'function', function: {
+name: 'project_create',
+description: 'ساخت پروژه جدید و فعال کردن آن. فضای کار خالی می‌شود تا فایل‌های پروژه جدید پیاده شوند.',
+parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } } },
+{ type: 'function', function: {
+name: 'project_switch',
+description: 'فعال کردن یک پروژه موجود تا فایل‌های آن در فضای کار بارگذاری شود.',
+parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } } }
 ];
 
 // متن کوتاه پیشرفت کار برای هر ابزار
@@ -1998,6 +2971,10 @@ case 'workspace_write_file': return `نوشتن ${a.path || ''}`;
 case 'workspace_edit_file': return `ویرایش ${a.path || ''}`;
 case 'workspace_delete_file': return `حذف ${a.path || ''} از فضای کار`;
 case 'web_search': return `جستجو: ${a.query || ''}`;
+case 'run_code': return `اجرای کد ${a.language || ''}`;
+case 'project_list': return 'دیدن پروژه‌ها';
+case 'project_create': return `ساخت پروژه ${a.name || ''}`;
+case 'project_switch': return `فعال کردن پروژه ${a.name || ''}`;
 default: return name;
 }
 }
@@ -2165,6 +3142,23 @@ case 'web_search': {
 await incrementStat('total_search', env);
 return { result: await webSearch(args.query || '') };
 }
+case 'run_code': {
+const lang = normalizeRunLanguage(args.language) || guessLanguage(args.code || '') || 'python';
+const r = await runCodeInSandbox({ language: lang, code: args.code || '', stdin: args.stdin || '' });
+await incrementStat('total_runs', env);
+return { ok: r.ok, language: lang, status: r.status, stdout: trimRunOutput(r.stdout), stderr: trimRunOutput(r.stderr), compile_output: trimRunOutput(r.compile), time: r.time };
+}
+case 'project_list': {
+return await projectListInfo(chatId, env);
+}
+case 'project_create': {
+const r = await createProject(chatId, args.name, env);
+return { ok: true, ...r, active: r.name };
+}
+case 'project_switch': {
+const r = await useProject(chatId, args.name, env);
+return { ok: true, ...r, active: r.name };
+}
 default:
 throw new Error('ابزار ناشناخته: ' + name);
 }
@@ -2218,6 +3212,8 @@ const history = await getHistory(chatId, env, settings);
 const token = await getGithubToken(userId, env);
 const ws = await getWorkspace(chatId, env);
 let context = `\n\nوضعیت فعلی:\n- گیت‌هاب: ${token ? 'وصل است (توکن ذخیره شده)' : 'وصل نیست — اگر کاربر کار گیت‌هابی خواست، بگو توکن را با /github <توکن> بفرستد'}`;
+const pidx = await getProjectIndex(chatId, env);
+context += `\n- پروژه فعال: ${pidx.active ? `«${pidx.active}»${pidx.names.length > 1 ? ` (پروژه‌های دیگر: ${pidx.names.filter(n => n !== pidx.active).join('، ')})` : ''}` : 'ندارد (می‌شود با project_create ساخت)'}`;
 context += `\n- فضای کار: ${ws.files.length ? `«${ws.name || 'بدون نام'}» با ${ws.files.length} فایل` : 'خالی'}`;
 context += `\n- تاریخ: ${new Date().toISOString().slice(0, 10)}`;
 if (opts.isCode) context += '\n- پیام کاربر احتمالاً کد یا لاگ خطاست؛ مشکل واقعی را پیدا کن و راه‌حل بده.';
@@ -2293,10 +3289,9 @@ await addHistory(chatId, [
 { role: 'assistant', content: finalText }
 ], env, settings);
 
-await sendLongMessage(chatId, finalText, env);
+await sendAnswerWithQuickButtons(chatId, finalText, env);
 return finalText;
 }
-
 
 // =============== توابع کمکی ===============
 
@@ -2463,17 +3458,18 @@ return t;
 }
 
 // ارسال با HTML؛ اگر تلگرام نپذیرفت، متن ساده ارسال می‌شود
-async function sendFormatted(chatId, text, env) {
+async function sendFormatted(chatId, text, env, markup = null) {
 const url = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
+const reply_markup = !markup ? null : (Array.isArray(markup) ? { inline_keyboard: markup } : markup);
 try {
 const res = await fetch(url, {
 method: 'POST',
 headers: { 'Content-Type': 'application/json' },
-body: JSON.stringify({ chat_id: chatId, text: mdToTelegramHtml(text), parse_mode: 'HTML' })
+body: JSON.stringify({ chat_id: chatId, text: mdToTelegramHtml(text), parse_mode: 'HTML', ...(reply_markup ? { reply_markup } : {}) })
 });
 if (res.ok) return res;
 } catch (e) { /* fallback */ }
-return sendMessage(chatId, text, env);
+return sendMessage(chatId, text, env, markup);
 }
 
 async function sendChatAction(chatId, action, env) {
@@ -2603,8 +3599,7 @@ return jsonResponse({ message: 'فایل حذف شد' });
 async function getSystemStatus(env) {
 return jsonResponse({
 status: 'healthy',
-ai_base_url: DEFAULT_AI_BASE_URL,
-ai_model: DEFAULT_AI_MODEL,
+providers: AI_PROVIDER_ORDER,
 timestamp: new Date().toISOString()
 });
 }
